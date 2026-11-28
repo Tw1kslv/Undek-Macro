@@ -56,6 +56,18 @@ int main() {
         return 1;
     }
 
+    // A handle pulled in the preview is the handle the path is planned through,
+    // or the plot would draw a curve the run never takes.
+    const undek::Vec2 pulled1{40, 260};
+    const undek::Vec2 pulled2{210, 30};
+    undek::Vec2 back1{}, back2{};
+    const auto manual = paths.generatePath(from, to, &back1, &back2, 0.0, &pulled1, &pulled2);
+    if (manual.empty() || !near(back1.x, pulled1.x, 1e-9) || !near(back1.y, pulled1.y, 1e-9) ||
+        !near(back2.x, pulled2.x, 1e-9) || !near(back2.y, pulled2.y, 1e-9)) {
+        std::cerr << "FAIL: dragged handles not honoured\n";
+        return 1;
+    }
+
     using undek::PathGenerator;
     if (!near(PathGenerator::minJerk(0.0), 0.0, 1e-9) ||
         !near(PathGenerator::minJerk(1.0), 1.0, 1e-9) ||
@@ -108,6 +120,112 @@ int main() {
                 std::cerr << "FAIL: duration " << total << " ms out of range for d=" << d << "\n";
                 return 1;
             }
+        }
+    }
+
+    // The speed curve is a separate choice from the trajectory now, and each one
+    // has to be a real progress function: 0 at the start, 1 at the end, never
+    // going backwards.
+    {
+        using undek::PathGenerator;
+        const char* names[] = {"jerk", "ease", "asymmetric"};
+        for (const char* name : names) {
+            if (std::fabs(PathGenerator::velocityAt(name, 0.0)) > 1e-9 ||
+                std::fabs(PathGenerator::velocityAt(name, 1.0) - 1.0) > 1e-9) {
+                std::cerr << "FAIL: " << name << " doesn't run from 0 to 1\n";
+                return 1;
+            }
+            double previous = -1.0;
+            for (int i = 0; i <= 100; ++i) {
+                const double v = PathGenerator::velocityAt(name, i / 100.0);
+                if (v < previous) {
+                    std::cerr << "FAIL: " << name << " isn't monotone\n";
+                    return 1;
+                }
+                previous = v;
+            }
+            if (std::fabs(PathGenerator::velocityAt("nonsense", 0.4) -
+                          PathGenerator::minJerk(0.4)) > 1e-9) {
+                std::cerr << "FAIL: an unknown curve should fall back to minimum jerk\n";
+                return 1;
+            }
+        }
+        // The three are actually different shapes, not the same one under three
+        // names.
+        const double at_quarter = PathGenerator::velocityAt("jerk", 0.25);
+        if (std::fabs(PathGenerator::velocityAt("ease", 0.25) - at_quarter) < 1e-3 ||
+            std::fabs(PathGenerator::velocityAt("asymmetric", 0.25) - at_quarter) < 1e-3) {
+            std::cerr << "FAIL: the velocity profiles aren't distinguishable\n";
+            return 1;
+        }
+    }
+
+    // Fitts timing follows the width of the target, and the step grid follows
+    // the clock rather than the distance, so neither is welded to the other.
+    {
+        undek::HumanizationProfile p = undek::HumanizationProfile::defaults();
+        p.random_seed = 4242;
+        p.overshoot_probability = 0.0;
+        p.pause_probability = 0.0;
+        p.path_wobble_px = 0.0;
+        p.steps_per_100px = 400;
+        undek::RandomizationEngine local_rng(p);
+        undek::PathGenerator gen(p, local_rng);
+
+        const auto total_ms = [](const std::vector<undek::PathStep>& path) {
+            double total = 0.0;
+            for (const auto& s : path)
+                total += s.delay_ms;
+            return total;
+        };
+
+        const auto narrow = gen.generatePath({0, 0}, {100, 0});
+        const auto wide = gen.generatePath({0, 0}, {100, 0}, nullptr, nullptr, 200.0);
+        if (!(total_ms(wide) < total_ms(narrow) * 0.7)) {
+            std::cerr << "FAIL: a wide target should be reached sooner (" << total_ms(wide)
+                      << " vs " << total_ms(narrow) << ")\n";
+            return 1;
+        }
+
+        p.step_interval_ms = 4.0;
+        gen.setProfile(p);
+        const size_t fine = gen.generatePath({0, 0}, {100, 0}).size();
+        p.step_interval_ms = 8.0;
+        gen.setProfile(p);
+        const size_t coarse = gen.generatePath({0, 0}, {100, 0}).size();
+        if (!(fine > coarse + 10)) {
+            std::cerr << "FAIL: the step interval has to change the sampling (" << fine << " vs "
+                      << coarse << ")\n";
+            return 1;
+        }
+    }
+
+    // After an overshoot the move settles with however many points the profile
+    // asks for. The move has to be long enough for the distance scaling in
+    // overshootChance to reach 1: at 360 px a probability of 1 still comes out
+    // at 0.9, so roughly one run in ten skipped the overshoot, and with it every
+    // correction step the check below counts.
+    {
+        undek::HumanizationProfile p = undek::HumanizationProfile::defaults();
+        p.random_seed = 7;
+        p.overshoot_probability = 1.0;
+        p.pause_probability = 0.0;
+        p.path_wobble_px = 0.0;
+        undek::RandomizationEngine local_rng(p);
+        undek::PathGenerator gen(p, local_rng);
+
+        // 1500 px puts dist / 400 well past the clamp of 2.
+        const undek::Vec2 far{1200, 900};
+        p.path_correction_steps = 1;
+        gen.setProfile(p);
+        const size_t one = gen.generatePath({0, 0}, far).size();
+        p.path_correction_steps = 5;
+        gen.setProfile(p);
+        const size_t five = gen.generatePath({0, 0}, far).size();
+        if (five != one + 4) {
+            std::cerr << "FAIL: correction steps aren't honoured (" << one << " vs " << five
+                      << ")\n";
+            return 1;
         }
     }
 

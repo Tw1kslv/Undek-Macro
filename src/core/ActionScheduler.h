@@ -22,7 +22,9 @@ public:
     // A path step that leaves the coordinate range stops the move instead of
     // being rounded into an integer it doesn't fit.
     bool moveAlongPath(const std::vector<PathStep>& steps, bool use_relative = true);
-    bool moveToHumanized(const Vec2& target);
+    // `target_width` is the width the Fitts term plans for. Zero keeps the
+    // profile's own, which is what a move without a clickable area wants.
+    bool moveToHumanized(const Vec2& target, double target_width = 0.0);
 
     enum class ClickOutcome { Ok, MoveFailed, ClickFailed, TargetOutOfRange };
     ClickOutcome clickAt(const Vec2& target, double radius = 0, double box_half_w = 0,

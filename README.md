@@ -1,6 +1,50 @@
 # Undek Macro
 
-Undek Macro is a Windows desktop macro tool and `.undek` script runner written in C++17. It pairs an ImGui editor with natural input timing and curved mouse movement, so macros don't feel robotic. It is also small: the whole program is about 2.5 MB with no runtime dependencies and the RAM memory it takes up is about 15 MB.
+Undek Macro is a Windows desktop macro tool and `.undek` script runner written in C++17. It pairs an ImGui editor with natural input timing and curved mouse movement, so macros don't feel robotic.
+
+## Why it is different
+
+- **2.5 MB single executable, about 15 MB of RAM, zero dependencies.** No
+  installer required, no .NET, no Electron, no background service. Unzip and run.
+- **True hardware level simulation.** The optional Interception driver sends
+  scancodes the way a keyboard does, while Wind/Bézier curves, Gaussian fatigue
+  and finger overlap shape the movement and the timing the way a hand does.
+- **A full IDE, not a text box.** Step debugger with breakpoints and a variable
+  view, a Visual Builder for people who don't want to type code, a Live Recorder
+  that captures what you actually do, and an interactive path visualiser.
+
+## See the language
+
+```text
+profile default_sigma=10
+
+// Wait for the shop to appear, then buy the first row
+WaitUntil(ImageExists("shop_button.png", tolerance=12), timeout=15000)
+var shop = FindImage("shop_button.png", tolerance=12)
+Click(shop, radius=10)
+WaitUntil(PixelAt(1200, 240) == 0x39C46B, timeout=4000)
+Click(Point(1210, 430), radius=10)
+Log("bought the first row")
+```
+
+A picture on screen becomes a point you can click. A colour becomes a condition
+you can wait on. Nothing needs a semicolon, a header or a build step, and the
+whole grammar fits on [one page](docs/language.md).
+
+`examples/showcase_all_features.undek` is the longer tour: a humanized click
+with a radius and another inside a box, held keys and side buttons, loops,
+window and pixel checks and a scroll, in a script the test suite parses and
+dry-runs so it can't drift from the grammar. **Help → Open examples folder**
+shows it, or run `undek.exe dry-run examples\showcase_all_features.undek`.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![The editor](docs/media/editor.png) | ![The visual builder](docs/media/builder.png) |
+| **The editor.** Script, macro list, path preview,. | **Visual builder.** Steps built by hand, wrapped in a loop. |
+| ![The debugger](docs/media/debugger.png) | ![Recorded actions](docs/media/recorder.png) |
+| **Debugger.** Breakpoints, step through, variables and held keys. | **Recorder.** Real input captured, then retimed or trimmed before insert. |
 
 ## Installing
 
@@ -8,7 +52,7 @@ Download the latest release from [Releases](https://github.com/Tw1kslv/Undek-Mac
 
 **Installer (recommended).** Run `UndekMacro-<version>-setup.exe`. It installs for the current user only, into `%LOCALAPPDATA%\Programs\Undek Macro`, and offers a desktop shortcut, "Add to Start menu" and "start with Windows" as optional checkboxes. Your macros, profiles and bindings live in that folder. Uninstalling removes the program and leaves your macros alone.
 
-**Portable zip.** Download `UndekMacro-Windows-x64.zip`, extract it anywhere and run `undek.exe`. The zip already includes `profiles/`, `bindings/`, `examples/` and `macros/`, so there is nothing else to install.
+**Portable zip.** Download `UndekMacro-Windows-x64.zip`, extract it anywhere and run `undek.exe`. The zip already includes `profiles/`, `bindings/`, `examples/`, `plugins/` and `macros/`, so there is nothing else to install.
 
 Either way, the first start creates whatever is missing (folders, a default profile, a starter macro) and shows a short welcome panel once. Nothing that already exists gets overwritten. See [CHANGELOG.md](CHANGELOG.md) for what changed between versions.
 
@@ -42,9 +86,11 @@ If the DLL or driver isn't found, Undek falls back to `SendInput`, so this step 
 
 - **Live Coordinate & Color Picker (`Ctrl + Shift + C`):** Press `Ctrl + Shift + C` anywhere to grab the cursor `(x, y)` and the hex pixel color `0xRRGGBB` under your mouse, then append a snippet into the editor and copy it to your clipboard.
 
+- **Template Grab (`Ctrl + Shift + G`):** **Grab picture** in the sidebar, or the hotkey from anywhere, takes one drag on screen: the desktop freezes the moment the grab starts, press the left button and the box grows over that frozen picture, and letting go cuts the box out of it and saves it beside the open macro as a `.bmp`, `.png` or `.jpg` (the box above the button picks which), with the line for it added to the script and the clipboard. The frozen copy is what gets cut, so the picture is exactly what was under the box while it was dragged, with the file name and the live size drawn beside it, and nothing the grab draws can end up inside it. Escape puts the desktop back. A press that never moved leaves the grab armed instead of writing a one pixel picture. It never overwrites an existing picture (it walks `_2`, `_3` and so on), and the name is cleaned up to what Windows and a script can both take. A template can be any of the three, so a crop from any screenshot tool works too.
+
 - **Global Input Recorder:** Click **Record** to hook live keyboard and mouse actions (with real wait times) and insert them into your script. Keys with no friendly name are stored as raw scancodes (for example `KeyDown("scan:0x1e")`), so a take doesn't quietly lose a press, and they play back through both backends. Cursor movement, the wheel and side buttons are captured too, **Pause** lets you skip a section while keeping one take, and Undek ignores its own injected input. A small **RECORDER ON** strip stays on screen during a take. Stop Rec opens **Recorded actions**, where you can retime, untick, reorder or delete steps, and left drags show as one group. Releases are never lost: a key released while paused gets its `KeyUp` when you resume, stopping closes out anything still pressed, and Insert refuses a take that would leave something held down.
 
-- **Visual Macro Builder:** A window in **View → Visual builder** where you pick an action (wait, move, click, press/hold a key, hold/release a mouse button, scroll), fill in the coordinates or name, and add it to a list. **Insert into script** appends the generated `.undek` code, so people who don't want to type code can still build a macro, and the result is ordinary script you can edit by hand later. Tick steps and wrap them in a `loop`, an `if WindowTitle(...)` or an `if PixelAt(...)` to repeat or guard part of the sequence, and press **Add here** on a block to put the next steps inside it. Ticks work at any depth, so a selection inside a block gets wrapped inside that block.
+- **Visual Macro Builder:** A window in **View → Visual builder** where you pick an action (wait, move, click, press/hold a key, hold/release a mouse button, scroll), fill in the coordinates or name, and add it to a list. **Insert into script** appends the generated `.undek` code, so people who don't want to type code can still build a macro, and the result is ordinary script you can edit by hand later. Tick steps and wrap them in a `loop`, an `if WindowTitle(...)`, an `if PixelAt(...)`, an `if ColorExists(...)` or an `if ImageExists(...)` to repeat or guard part of the sequence, and press **Add here** on a block to put the next steps inside it. Ticks work at any depth, so a selection inside a block gets wrapped inside that block.
 
 - **Per-Window Auto-Profile Switching:** Switches humanization profiles automatically based on which window title is focused.
 
@@ -56,8 +102,42 @@ If the DLL or driver isn't found, Undek falls back to `SendInput`, so this step 
   - *Micro Stalls:* Occasional 180 to 350 ms hesitation pauses between actions.
   - *Key Hold & Finger Overlap:* Hold times scale independently from transit waits, with occasional longer holds and slight finger overlap (`MouseDown` firing just before `KeyUp` finishes). The `hold_min`/`hold_max` you give are the base range, and hold scaling plus the occasional panic stretch can take a hold outside it, about 15% short and up to the configured panic multiplier long. `humanize=false` sticks to the range exactly.
   - *Rarely Missed Inputs:* A small configurable chance to skip a complete press and release pair without ever leaving a key held down.
-  - *Curved Mouse Paths:* Moves along smooth Bézier curves with Fitts-style speed scaling, subtle wobble and occasional target overshoot.
+  - *Curved Mouse Paths:* Moves along smooth Bézier curves with Fitts-style speed scaling, subtle wobble and occasional target overshoot. The curve, the speed and the settling after an overshoot are three separate settings now: a speed curve (minimum jerk, ease in-out or asymmetric), the target width the Fitts timing assumes, the sampling interval, and how many points the settle takes. The Movement section of the profile sets all four. A `Click` with a `radius` passes that radius along as the target width, so a wide button is reached faster than a single pixel.
   - *Input Backends:* Supports Win32 `SendInput`, optional hardware scancode injection via `interception.dll`, and a minimum inter-packet delay (15 to 20 ms by default). Packet spacing applies to discrete key/button events only, while cursor movement keeps its own path timing so mouse paths stay smooth.
+
+## Plugins
+
+Functions written in C++ can be added to the scripting language without rebuilding
+Undek. Drop a library in the `plugins` folder next to `undek.exe` and it is loaded
+on start:
+
+```cpp
+#include "script/PluginApi.h"
+
+static int twice(const UndekPluginValue* args, int count, UndekPluginValue* result, char* error,
+                 int capacity, void*) {
+    if (count < 1) {
+        snprintf(error, capacity, "Twice needs a number");
+        return 0;
+    }
+    result->number = args[0].number * 2;
+    return 1;
+}
+
+extern "C" UNDEK_PLUGIN_EXPORT int undek_plugin_register(UndekPluginHost* host) {
+    const UndekPluginArg args[] = {{"value", "number", "the number to double", 0}};
+    char error[256];
+    return host->add_function(host->host, "Twice", "Doubles a number", args, 1, "number",
+                              &twice, nullptr, error, sizeof(error));
+}
+```
+
+Then `Call("Twice", 21)` prints `42` in the log. A plugin declares its argument
+names and types, so a bad call is refused before your function sees it, and it
+runs with the same rights the app already has: it can read the screen, send
+input and write files. That is why the folder sits beside the executable and
+isn't searched on `PATH`. The ABI, the version field and a worked example are in
+[plugins/README.md](plugins/README.md).
 
 ## Building
 
@@ -68,7 +148,7 @@ cmake -B build -DUNDEK_BUILD_TESTS=OFF
 cmake --build build --config Release
 ```
 
-Configure needs the single-header `nlohmann/json` 3.11.3. CMake fetches it into the build folder and checks it against a pinned SHA256. If you're building offline, drop the header at `third_party/nlohmann/json.hpp`, or configure with `-DUNDEK_JSON_DIR=<folder that contains nlohmann/json.hpp>` and CMake won't touch the network.
+Configure needs the single-header `nlohmann/json` 3.11.3. CMake fetches it into the build folder and checks it against a pinned SHA256. If you're building offline, drop the header at `third_party/nlohmann/json.hpp`, or configure with `-DUNDEK_JSON_DIR=<folder that contains nlohmann/json.hpp>` and CMake won't touch the network. PNG and JPEG decoding comes from `third_party/stb_image.h`, which is vendored, so nothing is fetched for it.
 
 This builds `build\Release\undek.exe`. Run it with no arguments for the GUI, or use the CLI:
 
@@ -81,7 +161,7 @@ This builds `build\Release\undek.exe`. Run it with no arguments for the GUI, or 
 .\build\Release\undek.exe --version
 ```
 
-`run` and `dry-run` exit with `0` when the script finishes and `1` when the file, the profile or the script itself is bad, so they're safe to call from a batch file. `check` reads a script without running it and exits `1` on a parse error, a `Call` to a name nothing registered or one whose arguments don't fit its declaration, or a picture that's missing or isn't a BMP it can read. Pictures are looked for in the same places a run looks: the path as written, then beside the script, then in the app folder. It needs no screen, so it works in CI. `--version` and `--help` print and exit `0`.
+`run` and `dry-run` exit with `0` when the script finishes and `1` when the file, the profile or the script itself is bad, so they're safe to call from a batch file. `check` reads a script without running it and exits `1` on a parse error, a `Call` to a name nothing registered or one whose arguments don't fit its declaration, or a picture that's missing or isn't a picture it can read. Pictures are looked for in the same places a run looks: the path as written, then beside the script, then in the app folder. It needs no screen, so it works in CI. `--version` and `--help` print and exit `0`.
 
 In `listen` mode the macro hotkeys still respond while a script is running, and the stop hotkey cancels the running macro the first time you press it. Press it again with nothing running to turn the macros off. Only one macro runs at a time there too, so a hotkey pressed while the editor is mid-run just logs that something is already running.
 
@@ -93,7 +173,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`test_script` covers the language, the VM, the debugger, the image conditions and the visual builder (everything it writes is handed to the real parser, so builder and language can't drift apart), plus every file in `examples/`, parsed and dry-run, so a bundled example can't rot. `test_vision` covers the BMP reader and the template search, `test_robustness` feeds junk to the lexer, parser and BMP loader with a fixed seed, `test_functions` the contract a callable C++ function keeps (what `add()` accepts, how a call is measured against its declaration, lookups while other threads register and remove), `test_gaussian` the timing distributions (seeded reproducibility, clamp bounds, drift and noise limits, miss and overlap rates) and `test_bezier` the path generator. None of them pull in the Windows GUI or the input layer, so they build and run on Linux too, which is where I run them before touching anything real. CI repeats the suite under AddressSanitizer and UBSan (`tests-sanitizers`) to catch memory mistakes in the image and parsing code, and once more with gcovr (`coverage`) so a change that adds code and no tests shows up as a drop in the report.
+`test_script` covers the language, the VM, the debugger, the image and colour conditions and the visual builder (everything it writes is handed to the real parser, so builder and language can't drift apart), plus every file in `examples/`, parsed and dry-run, so a bundled example can't rot. `test_vision` covers the image readers, the template search and the colour search, `test_robustness` feeds junk to the lexer, parser and BMP loader with a fixed seed, `test_functions` the contract a callable C++ function keeps (what `add()` accepts, how a call is measured against its declaration, lookups while other threads register and remove), `test_plugin` builds a real plugin library and loads it through the loader, `test_gaussian` the timing distributions (seeded reproducibility, clamp bounds, drift and noise limits, miss and overlap rates) and `test_bezier` the path generator (endpoints, curvature, and that the speed curve, target width, sampling interval and correction count each do what they say). None of them pull in the Windows GUI or the input layer, so they build and run on Linux too, which is where I run them before touching anything real. CI repeats the suite under AddressSanitizer and UBSan (`tests-sanitizers`) to catch memory mistakes in the image and parsing code, and once more with gcovr (`coverage`) so a change that adds code and no tests shows up as a drop in the report.
 
 The Windows job doesn't stop at building the zip: it runs the packaged `undek.exe`, asks for `--version`, and runs `undek check` over every example in the package, so a release that builds but can't start is caught before it's uploaded.
 
@@ -117,7 +197,8 @@ The `Fuzz` workflow runs both on a nightly timer, seeds them from `examples/`, a
 - **Clicks work but the game ignores them.** Several games ignore injected clicks while their window isn't in the foreground, and some only accept clicks that arrive with a matching cursor position. Keep `humanize=true` and don't move the mouse yourself during a run.
 - **An antivirus flags `undek.exe`.** Global key hooks plus input injection is exactly what a keylogger looks like, and unsigned builds get flagged by heuristics. A local build from source is usually trusted more, and adding an exclusion is the other option.
 - **Hotkeys do nothing in an elevated app.** Windows blocks a normal-integrity process from injecting into an admin window. Run both elevated or neither.
-- **`ImageExists` never matches.** The template has to be an uncompressed 24 or 32 bit BMP, captured at the same scaling the game uses. HDR, fullscreen-exclusive modes and DPI scaling can change the pixels. A little `tolerance` covers fading and compression, a lot of it starts matching the wrong thing.
+- **`ImageExists` never matches.** The template has to be an uncompressed 24 or 32 bit BMP, a PNG or a JPEG, and a PNG with transparency is compared by its colour channels. HDR, fullscreen-exclusive modes and DPI scaling can change the pixels. A little `tolerance` covers fading and compression, a lot of it starts matching the wrong thing. `scale=` covers a display that draws the picture larger or smaller than the file, `ignore=` covers the part of the picture that keeps changing, and the log's "closest was at ... and needs tolerance N" line says which of those you are actually looking at.
+- **`FindColor` picks the wrong pixel.** It returns the first match in reading order, so two similar colours on screen will surprise you. Narrow it with `region=Rect(...)` and a `tolerance`, or use `FindColorSpiral(..., from=Point(x, y))` to take the match nearest a point you know.
 - **Colours in the picker are off.** HDR displays and Windows colour management can shift what you see from what `GetPixel` returns. Disable HDR while picking colours.
 
 ## Default Hotkeys
@@ -139,68 +220,10 @@ All hotkeys can be changed in **Settings** or **Hotkey Bindings** with the **Det
 
 ## All Functions (`.undek` Script Reference)
 
-The complete grammar, every argument and the error behaviour live in [docs/language.md](docs/language.md).
-
-Strings understand `\"` and `\\`, which is what the visual builder writes. Every other backslash is kept as typed, so `"C:\temp\ui.bmp"` still works. Named arguments are checked: a typo like `radious=4` is a parse error instead of being silently ignored, and negative sizes, negative holds and a `hold_max` smaller than `hold_min` are refused before anything runs.
-
-### Timing & Profiles
-
-- **`profile default_sigma=<ms>`** - Sets the default timing spread (in ms) for humanized waits in the script. It's the only setting `profile` takes, so a typo is reported instead of skipped.
-- **`Wait(<time>, humanize=true|false)`** - Pauses for `<time>` (`100ms`, `0.02s`, etc., or an expression like `d * 2`). Uses hold scaling while a key/button is held, or transit timing (with Fatigue & Focus cycles and Micro Stalls) between actions.
-- **`RandomWait(<min_ms>, <max_ms>)`** - Waits a random duration between `min_ms` and `max_ms`.
-- **Safety limits** - A profile caps `max_loop_iterations`, `max_total_instructions` and `max_runtime_sec`. The runtime cap cuts long waits and mouse paths short instead of only being checked between statements, so a runaway script stops quickly. A single wait is capped at 86400000 ms (a day), so a huge duration is reported instead of hanging the run.
-
-### Keyboard & Mouse Input
-
-- **`PressKey("<key>", hold_min=<ms>, hold_max=<ms>, humanize=true|false)`** - Presses and releases a key (`"e"`, `"space"`, `"enter"`, `"tab"`, `"esc"`, `"shift"`, `"ctrl"`, `"alt"`, `"backspace"`, `"delete"`, `"insert"`, `"home"`, `"end"`, `"pageup"`, `"pagedown"`, the arrow keys, `"capslock"`, `"numpad0"` to `"numpad9"`, `"f1"` to `"f12"`, or any single character). Symbols requiring Shift, like `"!"` or `"A"`, are typed correctly, and characters with no key on your layout, such as `"é"` or `"ж"`, go through Unicode input. Key names can also be raw scancodes like `"scan:0x1e"` (or `"scan_e:0x4b"` for the E0-prefixed ones), which is what the recorder writes when it doesn't know a name. Unknown key names are reported in the Execution Log rather than skipped, and input Windows refuses (a locked screen, an elevated window, `SendInput` returning short) logs `[input] ... failed` and stops the macro instead of pretending it landed. Set `"input_failure_policy": "continue"` in a profile to log those failures and keep going.
-- **`Wait(<time>, humanize=false)`** - With `humanize=false`, waits the exact requested time with no randomization, drift or minimum-delay clamp.
-- **`KeyDown("<key>")` / `KeyUp("<key>")`** - Holds or releases a key. Consecutive `KeyUp` and `MouseDown`/`KeyDown` calls can slightly overlap when finger overlap is enabled.
-- **`MouseDown("<button>")` / `MouseUp("<button>")`** - Holds or releases `"left"`, `"right"` (default), `"middle"`, or the side buttons `"x1"`/`"x2"`. A button name it doesn't know is reported as a script error instead of quietly turning into a right click.
-- **`MoveTo(<Point|var>, humanize=true|false)`** - Moves the cursor without clicking. `humanize=true` follows a curved path. The default goes straight there, which is what the recorder writes. Absolute moves use the whole virtual desktop, so monitors placed left of or above the main one still land where you expect.
-- **`Scroll(<amount>)`** - Turns the mouse wheel. `-120` is one notch down, `120` is one notch up, and an expression is fine too.
-- **`var <name> = Point(<x>, <y>)`** - Stores screen coordinates in a variable.
-- **`var <name> = <number>`** - Stores a number (a `ms` suffix is allowed). Arithmetic with `+ - * /`, parentheses and unary minus works inside `Point(...)`, so `var spot = Point(x + 20, y - 10);` then `MoveTo(spot)` does what it looks like. Unknown names and division by zero are script errors.
-- **`Click(<Point|var>, humanize=true|false, radius=<px>, box_w=<px>, box_h=<px>)`** - Moves the cursor to the target and left-clicks. With `humanize=true`, picks a random offset inside `radius` or `box_w`/`box_h` and follows a curved path. With `humanize=false` it lands exactly on the point, with no curve, no aiming spread and none of the profile's occasional cursor noise, which is what you want when a macro has to hit one specific pixel.
-
-### Control Flow, Screen Checks & Helpers
-
-- **`if [not] <condition> {
-    ... } else {
-    ... }`** - Conditional branch.
-- **`PixelAt(<x>, <y>) == 0xRRGGBB [tolerance <0-255>]`** - Checks if screen pixel `(x, y)` matches the hex RGB color within `tolerance`. The `==` and the colour are required, `tolerance` has to stay between 0 and 255, and a pixel the app can't read never counts as a match.
-- **`WindowTitle("<text>")`** - Checks if the active window title contains `<text>` (case-insensitive).
-- **`ImageExists("<file.bmp>", tolerance=<0-255>)`** - Checks if a picture is somewhere on screen. A relative path is looked for as written, then beside the script, then in the app folder, which is how `check` finds it too. Use it in `if`/`while`/`repeat_until`/`WaitUntil` like the other conditions, e.g. `if ImageExists("shop_open.bmp") {
-    Click(Point(400, 300)) }` or `WaitUntil(ImageExists("loaded.bmp"), timeout=8000)`. The template has to be an uncompressed 24 or 32 bit `.bmp` (crop one with Paint, or any screenshot tool set to BMP). Without `tolerance` every pixel has to match exactly, which is brittle once a game scales or fades anything, so `tolerance=12` is usually kinder. The log says which of four things happened: found, not on screen, `invalid image` (the file is there but isn't a BMP it can read) or a capture failure, since each needs a different fix. The log line names where the match was found and how close it was, and the file is loaded once per run. A header claiming more than 32768 px per side or 64M pixels is refused rather than treated as a template. `region=Rect(x, y, width, height)` keeps the search inside that rectangle in desktop coordinates, which is faster on a big screen and tells two identical icons in different windows apart. Full-screen grabs aren't free, so a tight `while` loop over half a dozen templates costs frames, though the capture is reused between checks and a yes/no check stops at the first match. Coordinates come back as desktop coordinates, so a monitor left of or above the primary one doesn't shift where the click lands.
-- **`Call("<Name>", <args>...)`** - Runs a function registered from C++ with `FunctionRegistry`. Numbers and expressions (`Call("Scale", n * 2)`) and strings (`Call("Say", "hello")`) can be mixed, the result goes to the log, and a function that returns an error logs `[call] Name failed: ...` without stopping the script. Calling a name that was never registered is an error, which is deliberate, because a typo should be visible. A registered function carries a description, its argument list, a return type and a version, so a future function browser or the docs can be generated from the registry, and it gets a small context with cancellation, elapsed/remaining time and logging. There is no DLL loading yet, so a function only exists if the build registers it (the tests show the shape).
-- **`var p = FindImage("<file.bmp>", tolerance=<0-255>, region=Rect(x, y, width, height))`** - Same search, but stores the **centre** of the picture in a point variable, so `Click(p)` lands in the middle of the button instead of its top-left corner. If the picture isn't there the run stops with `FindImage: not on screen (...)` rather than clicking something random. Guard it with `if ImageExists(...)` when you expect it to be missing sometimes.
-- **`loop <count> {
-    ... }`** - Repeats a block `<count>` times. The count can be an expression.
-- **`while [not] <condition> {
-    ... }`** - Repeats while the condition is true.
-- **`repeat_until [not] <condition> {
-    ... }`** - Runs the block at least once and repeats until the condition is true.
-- **`WaitUntil(<condition>, timeout=<ms>)`** - Polls a condition every ~30 ms until it's true or `timeout` (default 5000 ms) expires, then continues. Works with `not`, `PixelAt`, `WindowTitle` and `ImageExists`.
-- **`break`** - Exits the current loop early.
-- **`Log("<message>")`** - Prints a message to the Execution Log and the `logs/` file.
-- **`include "<path.undek>"`** - Inlines another `.undek` script.
-
-## Example Script
-
-```text
-profile default_sigma=12
-
-// Hold "4", release, and right-click
-KeyDown("4")
-Wait(0.015s, humanize=true)
-KeyUp("4")
-Wait(0.02s, humanize=true)
-
-MouseDown("right")
-Wait(0.025s, humanize=true)
-MouseUp("right")
-```
-
-More are in `examples/`.
+Every statement, every argument and every error lives in
+[docs/language.md](docs/language.md): the conditions, the picture search
+arguments, the key names, the timing rules and the safety limits. It is one
+page, **Help** opens it, and `undek check` holds a script to the same rules.
 
 ## License
 

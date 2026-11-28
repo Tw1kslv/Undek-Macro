@@ -6,6 +6,7 @@
 #include "core/PathGenerator.h"
 #include "core/ProfileStats.h"
 #include "core/RandomizationEngine.h"
+#include "editor/GrabOverlay.h"
 #include "editor/MacroBuilder.h"
 #include "editor/MacroLibrary.h"
 #include "editor/RecordedActions.h"
@@ -47,6 +48,14 @@ public:
     void onHotkeyMessage(int id);
     void togglePause();
     void captureCursorAndPixel();
+    void startTemplateGrab();
+    void finishTemplateGrab();
+    std::string templateGrabName() const;
+    // bmp, png or jpg, from the one setting both the button and the hotkey use.
+    std::string grabExtension() const;
+    // True when it is fine to close: nothing unsaved, saved, or the user chose
+    // to throw the changes away. False means stay open.
+    bool confirmClose();
     void shutdown();
     // Called once at startup with what prepareFirstRun() did.
     void showWelcome(const FirstRunReport& report, const std::string& version);
@@ -129,6 +138,7 @@ private:
     char stealth_hk_buf_[64]{};
     char picker_hk_buf_[64]{};
     char pause_hk_buf_[64]{};
+    char grab_hk_buf_[64]{};
     char req_win_buf_[128]{};
     char backend_buf_[32]{};
     char rule_win_buf_[128] = "Minecraft";
@@ -158,6 +168,17 @@ private:
     float log_h_ = 0.0f; // 0 means "work it out from the window height"
     bool log_collapsed_ = false;
     bool show_rec_ = false;
+    // 1 is armed over the frozen desktop, 2 is dragging the box out of it.
+    int grab_stage_ = 0;
+    // Whether the left button was already down last time we looked, so the hold
+    // that set the first corner can't count as the click for the second.
+    bool grab_button_down_ = false;
+    Vec2 grab_a_{};
+    // The desktop as it was when the grab started: the box is drawn on this copy
+    // and the picture is cut out of it.
+    ImageFrame grab_frozen_;
+    GrabOverlay grab_overlay_;
+    char grab_name_buf_[64] = "button";
     int pending_sel_ = -1;
     bool pending_new_ = false;
     bool show_unsaved_ = false;
@@ -192,6 +213,11 @@ private:
     int builder_pixel_y_ = 0;
     int builder_color_ = 0xFFFFFF;
     int builder_tolerance_ = 0;
+    char builder_image_buf_[96] = "button.bmp";
+    int builder_image_tol_ = 12;
+    int builder_image_scale_ = 100;
+    bool builder_image_ignore_on_ = false;
+    int builder_image_ignore_ = 0;
     std::vector<int> builder_target_; // empty means the top level
     // The next click on the screen fills the builder in; the click that armed
     // it is the one on the button, so it can't be the one that counts.
@@ -205,6 +231,20 @@ private:
     std::vector<undek::PathStep> preview_steps_;
     Vec2 preview_c1_{};
     Vec2 preview_c2_{};
+    // The two ends the plot was made from, kept so a handle drag cannot walk
+    // them along with the pointer.
+    Vec2 preview_from_{};
+    Vec2 preview_to_{};
+    // Set once a handle in the plot is pulled: the shape is the handles from
+    // then on, until a regen or the curve slider gives the sliders back.
+    bool pv_manual_ = false;
+    int pv_drag_ = 0; // 1 or 2 for the handle under the pointer, 0 for neither
+    // Where the handle was inside the grab, so it doesn't jump to the pointer.
+    Vec2 pv_drag_off_{};
+    double pv_drag_min_x_ = 0.0;
+    double pv_drag_max_x_ = 0.0;
+    double pv_drag_min_y_ = 0.0;
+    double pv_drag_max_y_ = 0.0;
     float prev_sx_ = 0.0f;
     float prev_sy_ = 0.0f;
     bool prev_pick_start_ = false;

@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <mmsystem.h>
 #else
 #include <chrono>
 #include <thread>
@@ -17,6 +18,31 @@
 #include <stdexcept>
 
 namespace undek {
+
+namespace {
+
+// Sleep rounds up to the system timer tick, and Windows leaves that at 15.6 ms
+// unless the process asks for finer. A path step is due every four milliseconds
+// or so, which would leave in fifteen: the cursor moves in visible jumps and a
+// half second move takes two and a half. The finer tick is held for the length
+// of one move, which is the only place the coarse one shows.
+class FineTimer {
+public:
+    FineTimer() {
+#ifdef _WIN32
+        timeBeginPeriod(1);
+#endif
+    }
+    ~FineTimer() {
+#ifdef _WIN32
+        timeEndPeriod(1);
+#endif
+    }
+    FineTimer(const FineTimer&) = delete;
+    FineTimer& operator=(const FineTimer&) = delete;
+};
+
+} // namespace
 
 InputResult releaseWithRetry(IInputBackend& backend, bool mouse, const std::string& name) {
     const InputResult first = mouse ? backend.mouseUp(name) : backend.keyUp(name);
@@ -79,6 +105,8 @@ void ActionScheduler::sleepMs(double raw_ms) {
 }
 
 bool ActionScheduler::moveAlongPath(const std::vector<PathStep>& steps, bool use_relative) {
+    const FineTimer fine_timer;
+    (void)fine_timer;
     for (const auto& step : steps) {
         // Second line of defence: a path that wandered off the coordinate range
         // would be rounded into an integer that can't hold it.
@@ -109,10 +137,10 @@ bool ActionScheduler::moveAlongPath(const std::vector<PathStep>& steps, bool use
     return true;
 }
 
-bool ActionScheduler::moveToHumanized(const Vec2& target) {
+bool ActionScheduler::moveToHumanized(const Vec2& target, double target_width) {
     if (!pixelInRange(target)) return false;
     const Vec2 from = backend_.cursorPosition();
-    return moveAlongPath(paths_.generatePath(from, target), true);
+    return moveAlongPath(paths_.generatePath(from, target, nullptr, nullptr, target_width), true);
 }
 
 ActionScheduler::ClickOutcome ActionScheduler::clickAt(const Vec2& target, double radius,
@@ -125,7 +153,9 @@ ActionScheduler::ClickOutcome ActionScheduler::clickAt(const Vec2& target, doubl
 
     // The spot the click was pushed to has to be somewhere it can actually go.
     if (!pixelInRange(point)) return ClickOutcome::TargetOutOfRange;
-    if (!moveToHumanized(point)) return ClickOutcome::MoveFailed;
+    // The radius is how wide the thing being hit is, so it becomes the width the
+    // Fitts term plans for instead of the profile's stand-in.
+    if (!moveToHumanized(point, radius)) return ClickOutcome::MoveFailed;
     sleepMs(rng_.sampleDelayMs(8.0, 3.0, true));
     const InputResult clicked = backend_.clickLeft();
     // Told before the failure is reported: stopping the macro throws, and by

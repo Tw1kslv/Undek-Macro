@@ -50,8 +50,9 @@ int main() {
         const auto report = undek::prepareFirstRun(base.string(), "1.0.0");
         check(report.fresh, "a folder with no marker counts as a first run");
         check(report.error.empty(), "the first run reports no error: " + report.error);
-        check(fs::exists(base / "macros") && fs::exists(base / "logs"),
-              "the working folders are created");
+        check(fs::exists(base / "macros") && fs::exists(base / "logs") &&
+                  fs::exists(base / "plugins"),
+              "the working folders are created, including where plugins go");
         check(fs::exists(base / "profiles" / "default.json"),
               "a default profile is written when there isn't one");
         check(fs::exists(base / "bindings" / "default.json"),

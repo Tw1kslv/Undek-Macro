@@ -55,7 +55,7 @@ FirstRunReport prepareFirstRun(const std::string& root, const std::string& versi
     const fs::path base(root);
 
     std::error_code ec;
-    for (const char* name : {"macros", "profiles", "bindings", "logs"}) {
+    for (const char* name : {"macros", "profiles", "bindings", "logs", "plugins"}) {
         const fs::path dir = base / name;
         if (fs::exists(dir, ec)) continue;
         fs::create_directories(dir, ec);

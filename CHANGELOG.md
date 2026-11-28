@@ -4,6 +4,201 @@ Version numbers follow the usual `major.minor.patch` reading: patch releases fix
 things, minor releases add things, and 1.0 is the first release I'm willing to
 call finished.
 
+## 1.30.0
+
+- **A grabbed picture can be a PNG or a JPEG.** Grab picture wrote a `.bmp`
+  because that was the only format the project could write itself, which is the
+  largest of the three for the same pixels and not what a screenshot tool hands
+  you when you already have the crop. `saveImage` in `src/vision/Image.cpp` now
+  picks the format from the extension, PNG and JPEG go through the vendored
+  `stb_image_write.h`, and the box above the button picks which one the next
+  grab writes. A JPEG goes out at quality 90, which is close enough that a
+  template still matches. The line added to the script names the file that was
+  actually saved.
+- **The grab has a hotkey.** `Ctrl + Shift + G` starts it from anywhere, whether
+  the editor has focus, is behind another window or is in the tray, so a picture
+  can be taken without digging the sidebar out first. It can be changed in
+  Settings beside the picker, and the arming press is still ignored so the key
+  that started the grab can't become the first corner.
+- **The grab is one drag and shows what it is about to take.** Two blind clicks
+  used to be the whole of it: the rectangle existed in the pointer's head until
+  the picture was already saved and named, and a click that never moved still
+  wrote a template. It is one drag now: press the left button, the box grows
+  with the pointer, and letting go takes the shot, so the frame that was on
+  screen is exactly the picture that lands on disk. A press that never becomes
+  a box leaves the grab armed instead of saving a line. `src/editor/GrabOverlay.cpp`
+  draws that frame, a click through popup with the file name and the live size
+  written inside it, so the name, the format and the size are all visible
+  before the shot. It never takes focus, and it declares itself excluded from
+  screen capture with `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`.
+- **The grab freezes the screen, and a grabbed picture keeps its colours.** The
+  desktop is copied once when the grab starts and that copy is what goes back on
+  screen, over every monitor and dimmed, with the box being dragged left at full
+  brightness, so nothing can move under the box and the picture is cut from the
+  pixels that were framed. `src/editor/GrabOverlay.cpp` is that frozen desktop
+  rather than a frame over a live screen, the picture comes out of it through
+  `cropFrame` instead of a second `BitBlt`, and `ScreenGrab` stopped swapping red
+  and blue on the way out of a capture: a 32-bit DIB already reads `0xRRGGBB`,
+  and the extra swap had been turning every blue and purple window red in all
+  three formats. A box that is one flat colour is saved like any other, since a
+  solid button is a real picture: only a click that never became a box is
+  refused now.
+- **A picture can be asked for at another size.** A template cropped at 100%
+  stopped matching the moment Windows or a game drew it at 125%, and the only
+  cure was cropping it again on that machine. `scale=125` resamples the template
+  before the search, from 25% to 400%, and the match comes back at the size it
+  was actually found, so a scaled `FindImage` still points at the middle of the
+  button.
+- **Part of a template can be a don't care.** A crop with an animated counter, a
+  cursor or a tooltip over it used to need one template per frame. `ignore=<colour>`
+  names a colour that stands for "whatever is here": every template pixel of
+  exactly that colour is skipped, and those pixels can't be picked as the anchor
+  a search starts from either. `0xFF00FF` is what a flood fill leaves behind in
+  Paint, which is the quickest way to mask a picture by hand.
+- **A repeated picture can be counted.** `FindImage("slot.bmp", index=2)`
+  returns the second copy in reading order. Copies are counted once each rather
+  than once per pixel along the same picture, so a list of identical rows can be
+  walked. Asking for a copy that isn't there stops the run with how many were
+  found instead of "not on screen".
+- **A miss says what it was close to.** "not on screen" left the user guessing
+  between a picture that moved and a tolerance that is too tight. The search now
+  keeps the position that got furthest into the template and does one full
+  compare there, so the log reads "closest was at (412, 260) and needs tolerance
+  37". That number is the tolerance to use, and it costs one compare per miss.
+- **The sidebar can grab a template.** Grab picture takes two clicks on screen,
+  crops what is between them, and saves it as a `.bmp` beside the open macro,
+  with the `ImageExists` line for it added to the script and the clipboard.
+  Cropping a picture for a script used to mean Paint, a careful crop, and
+  remembering where the file went.
+- **A picture search starts from its most telling pixel.** Every position used
+  to be tested at the template's top left corner first, and on a crop whose
+  corner is the flat colour of the window behind it, almost every position on a
+  4K desktop passed that test and then paid for a row or two of pixels before
+  being rejected. The search picks up to three pixels that stand out from their
+  neighbours now and tests those first, so a position that isn't the picture
+  costs a handful of comparisons. What matches hasn't changed, only how quickly
+  a miss is ruled out.
+- **The last two windows can't be collapsed either.** Recorded actions and the
+  Visual builder still folded down to their title bars on a stray double click,
+  which the settings, hotkey and debugger windows stopped doing in 1.25.0.
+- **The welcome panel fits its own content.** It opened at a fixed 540 by 400,
+  which is shorter than the text plus the list of things the first start
+  created, so the Got it button sat below the bottom edge until you dragged the
+  window taller. The height follows the content now and the width stays at 540,
+  so the panel arrives whole and reads to the end.
+- **A selected macro is easier to find.** The highlight only covered the text
+  line, so it sat as a thin band at the bottom of a row whose checkbox was
+  taller than it. Every row is a frame high now and the label is centred in it,
+  so the highlight is no taller than the checkbox beside it.
+- **A grab waits for the second click.** The two click grab finished on the
+  frame after the first corner, because the button that set the corner was
+  still held and the poll read that as another click. A normal click lasts
+  three to eight frames, so the grab usually ended as "too small to be a
+  picture". It acts on a press that starts after the previous one now, the same
+  edge the mouse hotkeys use, and it can no longer land on an existing picture
+  when a folder already holds every suffix of the name.
+- **A region search only copies the region.** `region=Rect(...)` saved the scan
+  but not the capture, so a check on a 4K desktop still copied all eight
+  million pixels before looking at a small part of them. The capture is the
+  rectangle now, clamped to the desktop, and two checks share one capture only
+  while they ask for the same rectangle.
+- **One bad binding no longer turns off every hotkey.** A hotkey that doesn't
+  parse stopped registration before the rest of the set was tried, so a typo in
+  the bindings file left macros off. The entry is named in the status line and
+  skipped, and the other bindings still register.
+- **Closing with unsaved changes asks first.** Closing the window with close to
+  tray off, quitting from the tray, and File > Exit all dropped an edited
+  script without a word, while switching macros already asked. All three ask
+  now: save, discard, or stay.
+- **Window titles are read as Unicode.** `require_window`, `WindowTitle(...)`
+  and the per window profile rules went through the ANSI call, so a title
+  outside the active code page came back as question marks and matched nothing.
+  The title is read wide and handed to the rest as UTF 8.
+- **An error inside an include names the include.** A parse error in an
+  included file showed line numbers that read like the parent's, with no hint
+  of which file they were in. Errors carry `(in <path>)` now, and a missing
+  include and one that nests too deep report a line like every other parse
+  error.
+- **The builder can write a picture check.** It could wrap steps in a window or
+  a pixel check but had no picture check at all, so `scale=` and `ignore=` were
+  only reachable by typing them. A picture row takes the name, tolerance, scale
+  and ignore colour, and the wrapped block writes the same arguments
+  `ImageExists` takes.
+- **A colour can be found without knowing where it is.** `PixelAt` needs a
+  coordinate, which is useless for a health bar, a highlight or a rare drop that
+  can be anywhere on a 1440p desktop. `ColorExists(0xRRGGBB, tolerance=,
+  region=)` answers yes or no over the whole screen or a rectangle, and
+  `var p = FindColor(...)` returns the first match so it can be clicked.
+  `FindColorSpiral(..., from=Point(x, y))` returns the match nearest a point,
+  which is the one that matters on a minimap or a list. A colour find that
+  comes back empty stops the run and says so instead of clicking (0, 0).
+- **Templates can be PNG or JPEG.** A picture had to be an uncompressed BMP, so
+  every screenshot had to be converted before a script could use it, and a
+  screenshot tool set to PNG produced `invalid image`. The reader looks at the
+  bytes instead of the extension and takes BMP, PNG or JPEG, with the same size
+  limits as before. Transparency is compared by colour channel alone, since a
+  screen has nothing to blend a PNG's alpha with. The decoder is vendored
+  `stb_image.h` with only those two formats compiled in, so there is still no
+  runtime dependency and the BMP reader, and its fuzz corpus, is unchanged.
+- **The mouse has a speed curve setting.** The path was always the minimum jerk
+  curve, with the step count tied to the duration at a fixed four milliseconds
+  and a Fitts term that assumed every target was twenty pixels wide. The
+  Movement section now has a speed curve (minimum jerk, ease in out or
+  asymmetric), the target width the timing assumes, the sampling interval and
+  how many points the settle after an overshoot takes. A `Click` with a `radius`
+  passes that radius in as the target width, so a wide button is reached sooner
+  than a single pixel, which is what Fitts' law says should happen. All four are
+  in the profile file, validated, and have tests.
+- **Functions can come from a plugin.** `FunctionRegistry` was built for
+  extensions, with declared arguments, a return type and a version, but nothing
+  could add to it except the build itself. A library in the `plugins` folder
+  beside `undek.exe` is loaded on start and calls `undek_plugin_register` with a
+  plain C struct, so it can be built with another compiler. What it registers
+  shows up in `Call` and in `undek check`, and a declaration that doesn't fit a
+  call is still refused before the plugin sees it. First start creates the
+  folder, the zip ships it and the installer makes it, so a library has
+  somewhere to go without the user making the folder by hand. The loader test
+  builds a real library and loads it, so the ABI is exercised rather than
+  described.
+- **The README says why it is different before it says how to install.** The
+  top of the page is now the comparison people ask for (size, RAM, no runtime,
+  driver level input, the IDE parts), a ten line script that waits for a picture
+  and clicks it, and a row of screenshots. `docs/media/README.md` lists the
+  shots to take and what each one should show, so the page fills in as they
+  land. The function list at the bottom is a pointer at `docs/language.md` now
+  instead of a second copy that could drift from it, and
+  `examples/showcase_all_features.undek` is named beside the short script at the
+  top rather than in a section of its own.
+- **The delete prompt holds its centre.** The panel took its width from the
+  sentence in it, and the sentence carries the macro name, so a long name made a
+  dialog wider than the app. A window wider than the viewport is clamped against
+  one edge rather than centred, which is why it looked off centre and why its two
+  buttons sat hard left inside all that width. The width is held at about 22
+  times the font size now, the sentence wraps inside it, the buttons centre on
+  their line, and the height still follows the content so the panel never opens
+  with a button below its own edge.
+
+- **A humanized move keeps a fine clock.** Windows rounds `Sleep` up to its 15.6
+  ms timer tick unless the process asks for a finer one, while the path sampler
+  leaves a step about every four. Each step therefore landed in fifteen, which
+  turned a half second move into two and a half and moved the cursor in visible
+  jumps. `ActionScheduler::moveAlongPath` asks for a 1 ms tick for the length of
+  one move and hands it back afterwards.
+- **The curve handles in the path preview can be dragged.** The plot drew the two
+  control points and left them where the random curve had put them. It is one
+  invisible button over the plot now: a press within seven pixels of a handle
+  grabs it, the handle follows the pointer at the scale the plot had when it was
+  grabbed, and `PathGenerator::generatePath` takes the handles as `fixed_c1` and
+  `fixed_c2`, so the curve that is drawn is the curve a run would take. `Regen`,
+  `Use profile`, `Reset`, the start and target fields and the curve slider give
+  the sliders back.
+- **The aim trainer example aims like the round is scored.**
+  `examples/aim_trainer.undek` clicks inside the ring (`radius=7`) instead of on
+  the middle pixel, waits for the target it just hit to leave the screen instead
+  of a fixed humanized pause, and puts no humanized wait between the click and
+  the search for the next target, so the flight is planned for the whole ring and
+  the next search starts as soon as the old target is gone.
+
 ## 1.29.0
 
 - **The window draws its own title bar.** The editor is frameless now: no system

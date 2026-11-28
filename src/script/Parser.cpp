@@ -53,9 +53,10 @@ bool isMouseButtonName(const std::string& name) {
 
 } // namespace
 
-Parser::Parser(std::vector<Token> tokens, int include_depth, int source_id, std::string base_dir) :
+Parser::Parser(std::vector<Token> tokens, int include_depth, int source_id, std::string base_dir,
+               std::string source_name) :
     tokens_(std::move(tokens)), include_depth_(include_depth), source_id_(source_id),
-    base_dir_(std::move(base_dir)) {}
+    base_dir_(std::move(base_dir)), source_name_(std::move(source_name)) {}
 
 const Token& Parser::peek() const {
     static const Token end_token{TokenType::End, "", 0, 0, 0};
@@ -81,7 +82,7 @@ bool Parser::match(TokenType t) {
 
 std::string Parser::lineErr(const std::string& msg) const {
     return "line " + std::to_string(peek().line) + ", column " + std::to_string(peek().column) +
-           ": " + msg;
+           (source_name_.empty() ? std::string() : " (in " + source_name_ + ")") + ": " + msg;
 }
 
 void Parser::expect(TokenType t, const char* msg) {
@@ -400,11 +401,57 @@ std::unique_ptr<Stmt> Parser::varStatement() {
                 stmt->image_tolerance = static_cast<int>(tol);
             } else if (key == "region") {
                 stmt->image_region = parseRegionArg();
+            } else if (key == "scale") {
+                stmt->image_scale = parseImageScale();
+            } else if (key == "ignore") {
+                stmt->image_ignore = parseImageIgnore();
+                stmt->image_ignore_set = true;
+            } else if (key == "index") {
+                stmt->image_index = parseImageIndex();
             } else {
                 throw std::runtime_error(lineErr("unknown FindImage argument '" + key + "'"));
             }
         }
         expect(TokenType::RParen, "Expected )");
+    } else if (check(TokenType::FindColor) || check(TokenType::FindColorSpiral)) {
+        stmt->is_color = true;
+        stmt->color_spiral = check(TokenType::FindColorSpiral);
+        advance();
+        expect(TokenType::LParen, "Expected (");
+        stmt->color_value =
+            expectColor(stmt->color_spiral ? "FindColorSpiral expects a colour like 0xFF0000"
+                                           : "FindColor expects a colour like 0xFF0000");
+        bool saw_from = false;
+        while (match(TokenType::Comma)) {
+            if (!check(TokenType::Identifier)) {
+                throw std::runtime_error(lineErr("Expected named argument"));
+            }
+            const std::string key = advance().text;
+            expect(TokenType::Equals, "Expected =");
+            if (key == "tolerance") {
+                const double tol = expectNumber("tolerance expects a number");
+                if (tol < 0.0 || tol > 255.0) {
+                    throw std::runtime_error(lineErr("tolerance must be between 0 and 255"));
+                }
+                stmt->color_tolerance = static_cast<int>(tol);
+            } else if (key == "region") {
+                stmt->color_region = parseRegionArg();
+            } else if (key == "from" && stmt->color_spiral) {
+                stmt->color_from = parsePointExpr(stmt->color_from_expr);
+                saw_from = true;
+            } else {
+                throw std::runtime_error(lineErr(
+                    "unknown " + std::string(stmt->color_spiral ? "FindColorSpiral" : "FindColor") +
+                    " argument '" + key + "'"));
+            }
+        }
+        expect(TokenType::RParen, "Expected )");
+        // Without a centre the spiral has nothing to be nearest to, and quietly
+        // searching from (0, 0) would pick the top left of the screen instead of
+        // what the script meant.
+        if (stmt->color_spiral && !saw_from) {
+            throw std::runtime_error(lineErr("FindColorSpiral needs from=Point(x, y)"));
+        }
     } else {
         stmt->is_number = true;
         stmt->value = expression();
@@ -633,6 +680,43 @@ std::unique_ptr<Stmt> Parser::ifStatement() {
     return stmt;
 }
 
+int Parser::parseImageScale() {
+    const double pct = expectNumber("scale expects a percentage");
+    // Below a quarter the template is a handful of pixels, above four times it
+    // is bigger than most screens, and neither recognises anything.
+    if (pct < 25.0 || pct > 400.0) {
+        throw std::runtime_error(lineErr("scale must be between 25 and 400"));
+    }
+    return static_cast<int>(std::lround(pct));
+}
+
+int Parser::parseImageIndex() {
+    const double n = expectNumber("index expects a number");
+    // The cap keeps a script from asking for the thousandth match on a desktop
+    // where the template repeats thousands of times, which would rescan the
+    // whole screen for each one.
+    if (n < 1.0 || n > 1000.0) {
+        throw std::runtime_error(lineErr("index must be between 1 and 1000"));
+    }
+    return static_cast<int>(std::lround(n));
+}
+
+unsigned int Parser::expectColor(const char* msg) {
+    const double colour = expectNumber(msg);
+    if (colour < 0.0 || colour > 16777215.0) {
+        throw std::runtime_error(lineErr("colour must be between 0x000000 and 0xFFFFFF"));
+    }
+    return static_cast<unsigned int>(colour);
+}
+
+unsigned int Parser::parseImageIgnore() {
+    const double colour = expectNumber("ignore expects a colour like 0xFF00FF");
+    if (colour < 0.0 || colour > 16777215.0) {
+        throw std::runtime_error(lineErr("ignore colour must be between 0x000000 and 0xFFFFFF"));
+    }
+    return static_cast<unsigned int>(colour);
+}
+
 Condition Parser::condition() {
     Condition c;
     c.negate = match(TokenType::Not);
@@ -666,6 +750,11 @@ Condition Parser::condition() {
                 c.tolerance = static_cast<int>(tol);
             } else if (key == "region") {
                 c.region = parseRegionArg();
+            } else if (key == "scale") {
+                c.image_scale = parseImageScale();
+            } else if (key == "ignore") {
+                c.image_ignore = parseImageIgnore();
+                c.image_ignore_set = true;
             } else {
                 throw std::runtime_error(lineErr("unknown ImageExists argument '" + key + "'"));
             }
@@ -673,8 +762,34 @@ Condition Parser::condition() {
         expect(TokenType::RParen, "Expected )");
         return c;
     }
+    if (match(TokenType::ColorExists)) {
+        c.type = Condition::Type::Color;
+        expect(TokenType::LParen, "Expected (");
+        c.expected_color = expectColor("ColorExists expects a colour like 0xFF0000");
+        while (match(TokenType::Comma)) {
+            if (!check(TokenType::Identifier)) {
+                throw std::runtime_error(lineErr("Expected named argument"));
+            }
+            const std::string key = advance().text;
+            expect(TokenType::Equals, "Expected =");
+            if (key == "tolerance") {
+                const double tol = expectNumber("tolerance expects a number");
+                if (tol < 0.0 || tol > 255.0) {
+                    throw std::runtime_error(lineErr("tolerance must be between 0 and 255"));
+                }
+                c.tolerance = static_cast<int>(tol);
+            } else if (key == "region") {
+                c.region = parseRegionArg();
+            } else {
+                throw std::runtime_error(lineErr("unknown ColorExists argument '" + key + "'"));
+            }
+        }
+        expect(TokenType::RParen, "Expected )");
+        return c;
+    }
     if (!match(TokenType::PixelAt)) {
-        throw std::runtime_error(lineErr("Expected PixelAt, WindowTitle or ImageExists condition"));
+        throw std::runtime_error(
+            lineErr("Expected PixelAt, WindowTitle, ImageExists or ColorExists condition"));
     }
     expect(TokenType::LParen, "Expected (");
     const auto pixel = [this](const char* what) {
@@ -810,7 +925,8 @@ std::unique_ptr<Stmt> Parser::includeStatement() {
         throw std::runtime_error(lineErr("include expects a file path string"));
     stmt->path = advance().text;
     if (include_depth_ >= kMaxIncludeDepth) {
-        throw std::runtime_error("include nesting too deep (possible cycle): " + stmt->path);
+        throw std::runtime_error(
+            lineErr("include nesting too deep (possible cycle): " + stmt->path));
     }
     // Beside the script first, because that is where a picture is found and a
     // shared file sat next to the macro is the obvious place to put one. The
@@ -824,9 +940,11 @@ std::unique_ptr<Stmt> Parser::includeStatement() {
     }
     if (source.empty()) source = readFile(stmt->path);
     if (source.empty()) source = readFile(AppPaths::resolve(stmt->path));
-    if (source.empty()) throw std::runtime_error("Include not found: " + stmt->path);
+    if (source.empty()) throw std::runtime_error(lineErr("Include not found: " + stmt->path));
     Lexer lexer(source);
-    Parser sub(lexer.tokenize(), include_depth_ + 1, source_id_ + 1, include_dir);
+    // The include's own path goes in, so an error inside it says which file had
+    // the bad line instead of pointing at the parent at the same number.
+    Parser sub(lexer.tokenize(), include_depth_ + 1, source_id_ + 1, include_dir, stmt->path);
     stmt->body = std::move(sub.parse().statements);
     return stmt;
 }

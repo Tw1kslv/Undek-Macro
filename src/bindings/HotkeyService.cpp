@@ -102,14 +102,19 @@ HotkeyService::RegistryState HotkeyService::rebuildRegistry(std::string& error_o
     g_mouse_was_down.clear();
 
     int next_id = kBindingIdBase;
+    std::string invalid;
     for (const auto& b : config_.bindings) {
         if (!b.enabled) {
             continue;
         }
         const ParsedHotkey hk = parseHotkey(b.hotkey);
         if (!hk.valid) {
-            error_out = "Invalid hotkey: " + b.hotkey;
-            return RegistryState::Failed;
+            // One typo in a bindings file used to stop every hotkey from
+            // registering, including the one that turns macros back on. The
+            // entry is skipped and named instead, and the rest still work.
+            if (!invalid.empty()) invalid += ", ";
+            invalid += "'" + b.hotkey + "' -> " + b.script;
+            continue;
         }
         RegisteredHotkey entry;
         entry.id = next_id++;
@@ -124,7 +129,18 @@ HotkeyService::RegistryState HotkeyService::rebuildRegistry(std::string& error_o
         error_out = "Toggle hotkey failed: " + error_out;
         return RegistryState::Failed;
     }
-    if (!HotkeyRegistry::registerAll(error_out)) return RegistryState::Partial;
+
+    std::string problems;
+    if (!invalid.empty()) problems = "invalid hotkey skipped: " + invalid;
+    std::string register_error;
+    if (!HotkeyRegistry::registerAll(register_error)) {
+        if (!problems.empty()) problems += ", ";
+        problems += register_error;
+    }
+    if (!problems.empty()) {
+        error_out = problems;
+        return RegistryState::Partial;
+    }
     return RegistryState::Ok;
 }
 

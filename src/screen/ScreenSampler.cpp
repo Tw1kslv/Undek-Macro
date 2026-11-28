@@ -71,9 +71,17 @@ std::string WindowInfo::foregroundTitle() {
 #ifdef _WIN32
     HWND hwnd = GetForegroundWindow();
     if (!hwnd) return {};
-    char buf[512]{};
-    GetWindowTextA(hwnd, buf, sizeof(buf));
-    return buf;
+    // Wide, then UTF-8, because GetWindowTextA folds the title into the active
+    // code page and a title outside it came back as question marks, which then
+    // matched nothing a script could ask for.
+    wchar_t wide[512]{};
+    const int len = GetWindowTextW(hwnd, wide, static_cast<int>(sizeof(wide) / sizeof(wide[0])));
+    if (len <= 0) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, len, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string title(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide, len, title.data(), bytes, nullptr, nullptr);
+    return title;
 #else
     return {};
 #endif

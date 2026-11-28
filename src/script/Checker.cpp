@@ -67,7 +67,7 @@ private:
         std::string error;
         // Reading it now is how a run would find out, except a run finds out when
         // it reaches the line and the user has already lost that time.
-        if (!loadBmp(found, frame, error)) {
+        if (!loadImage(found, frame, error)) {
             add(stmt, "picture can't be read: " + path + " (" + error + ")");
         }
     }

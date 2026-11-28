@@ -37,13 +37,14 @@ jobs:
           Copy-Item -Recurse profiles dist/UndekMacro/profiles
           Copy-Item -Recurse bindings dist/UndekMacro/bindings
           Copy-Item -Recurse examples dist/UndekMacro/examples
+          Copy-Item -Recurse plugins dist/UndekMacro/plugins
           Copy-Item -Recurse docs dist/UndekMacro/docs
           New-Item -ItemType Directory -Force -Path dist/UndekMacro/macros | Out-Null
           Compress-Archive -Path dist/UndekMacro/* -DestinationPath dist/UndekMacro-Windows-x64.zip -Force
 
       - name: Check the package has what the app expects
         run: |
-          $required = @('undek.exe', 'README.md', 'docs/language.md', 'profiles/default.json', 'bindings/default.json')
+          $required = @('undek.exe', 'README.md', 'docs/language.md', 'profiles/default.json', 'bindings/default.json', 'plugins/README.md')
           $missing = $required | Where-Object { -not (Test-Path "dist/UndekMacro/$_") }
           if ($missing) { throw "Package is missing: $($missing -join ', ')" }
           $examples = (Get-ChildItem dist/UndekMacro/examples -Filter *.undek -ErrorAction SilentlyContinue).Count
@@ -153,8 +154,11 @@ jobs:
       - name: Install the pinned formatter
         run: pip install clang-format==23.1.5
 
+      # Vendored code is left exactly as it was downloaded, so it is not held to
+      # this repo's style: third_party/stb_image.h and its writer have never
+      # been clang-formatted and reformatting them would bury a real diff.
       - name: Check formatting
-        run: clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.h')
+        run: clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.h' ':!third_party/**')
 
       - name: Configure with warnings as errors
         run: >

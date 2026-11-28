@@ -101,4 +101,8 @@ std::string AppPaths::profilesDir() {
     return resolve("profiles");
 }
 
+std::string AppPaths::pluginsDir() {
+    return resolve("plugins");
+}
+
 } // namespace undek

@@ -1,5 +1,6 @@
 #include "app/ScriptRunner.h"
 
+#include "app/AppPaths.h"
 #include "core/HumanizationProfile.h"
 #include "core/RunSlot.h"
 #include "input/InputBackendFactory.h"
@@ -7,17 +8,39 @@
 #include "script/BuiltinFunctions.h"
 #include "script/Lexer.h"
 #include "script/Parser.h"
+#include "script/PluginLoader.h"
 #include "script/Vm.h"
 
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <mutex>
 
 namespace undek {
+namespace {
+
+// Plugins are process wide, and Call() looks them up in the global registry, so
+// loading them once is enough. A failure is reported once here rather than on
+// every run that follows it.
+void loadPluginsOnce() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const script::PluginLoadResult loaded =
+            script::loadPlugins(AppPaths::pluginsDir(), script::FunctionRegistry::global());
+        for (const auto& note : loaded.notes)
+            std::cerr << "[plugin] " << note << "\n";
+        for (const auto& problem : loaded.problems)
+            std::cerr << "[plugin] " << problem << "\n";
+    });
+}
+
+} // namespace
 
 int ScriptRunner::runSource(const std::string& source, const std::string& profile_path,
                             bool dry_run, std::string* error_out, LogCallback log_cb,
                             script::DebugController* dbg, const std::string& script_dir) {
+    loadPluginsOnce();
+
     if (source.empty()) {
         if (error_out) *error_out = "Script is empty";
         return 1;

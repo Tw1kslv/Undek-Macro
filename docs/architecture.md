@@ -68,17 +68,34 @@ the copy it took.
 
 ## Vision
 
-`ScreenGrab` captures the whole virtual desktop with GDI into an `ImageFrame`
-that remembers its origin, so coordinates come back as desktop coordinates.
-`vision/Image.*` is pure logic — BMP loading, tolerant template matching — and
-knows nothing about screens or scripts, which is why it's fully testable
-without Windows. The VM caches templates per run and passes a checkpoint into
-the matcher so Stop and the runtime limit can break a big scan.
+`ScreenGrab` captures the virtual desktop with GDI, or just the rectangle a
+region search asks for, into an `ImageFrame` that remembers its origin, so
+coordinates come back as desktop coordinates.
+`vision/Image.*` is pure logic — picture loading, tolerant template matching,
+colour search, cropping — and knows nothing about screens or scripts, which is
+why it's fully testable without Windows. `decodeImage` looks at the magic bytes
+and sends BMP through the project's own reader and PNG or JPEG through the
+vendored `third_party/stb_image.h`, which is compiled with only those two
+formats enabled. `findColor` and `findNearestColor` are the same kind of
+function as `findImage`: a frame in, desktop coordinates out. The VM caches
+templates per run and passes a checkpoint into the matcher so Stop and the
+runtime limit can break a big scan.
+`findImage` takes the scale, the ignore colour and which copy is wanted as
+arguments rather than holding state, and only builds a search report when the
+caller asks for one, so a plain check pays nothing for the diagnostics. The
+`MatchOptions` and `SearchReport` structs in `Image.h` are the whole contract
+between the matcher and the VM.
 
 ## Randomization
 
 `RandomizationEngine` owns one seeded `mt19937` and all the probability work;
-`PathGenerator` turns distances into Bézier steps using that engine;
+`PathGenerator` turns distances into Bézier steps using that engine. The
+spatial half and the timing half are separate choices there: the curve is a
+Bézier shape, the speed along it comes from `velocityAt()` (minimum jerk, ease
+in-out or asymmetric), the duration from Fitts' law with a configurable target
+width, and the sampling grid from `step_interval_ms` rather than from the
+duration. `generatePath` takes the target width as an argument so one move can
+narrow or widen it without touching the profile.
 `HumanizationSession` holds the fatigue cycle so several engines can share it.
 Profiles are plain structs with `validate()`, and every stochastic decision goes
 through the engine rather than the standard library directly — which is what
@@ -92,12 +109,20 @@ makes the statistical tests in `tests/test_gaussian.cpp` possible.
 - `FunctionRegistry` — `tests/test_functions.cpp` pins the registration contract
   (metadata checks, signature matching, lookups while entries change), since
   that's the only seam a C++ extension can use.
+- `PluginLoader` — `tests/test_plugin.cpp` builds a real library, loads it and
+  calls what it registered, so the ABI is exercised rather than described.
 - Everything in `src/vision`, `src/core` and `src/script` builds without the
   GUI, which is what lets CI run the same tests on Linux.
 
-## What isn't here
+## Extensions, and what the core doesn't do
 
 The GUI (`src/editor/UndekApp.*`) is deliberately thin: it edits text and
-profile fields and starts runs. There is no plugin DLL loading, and the only
-extension point is registering a C++ function in `FunctionRegistry` before a
-run starts.
+profile fields and starts runs.
+
+Extensions come from `src/script/PluginLoader.*`, which opens each library in
+the `plugins` folder beside the executable, calls its exported
+`undek_plugin_register` with the C struct in `PluginApi.h`, and turns what it
+registers into `FunctionRegistry` entries. Libraries that registered something
+are never unloaded, because the registry holds pointers into them. It runs once
+per process from `ScriptRunner`, before the first parse, so `undek check` sees
+the same functions a run does.

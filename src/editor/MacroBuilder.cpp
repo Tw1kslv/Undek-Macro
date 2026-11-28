@@ -74,6 +74,8 @@ const char* builderActionName(BuilderAction action) {
             return "If window";
         case BuilderAction::IfPixel:
             return "If pixel";
+        case BuilderAction::IfPicture:
+            return "If picture";
     }
     return "Step";
 }
@@ -94,7 +96,7 @@ bool builderActionIsButton(BuilderAction action) {
 
 bool builderActionIsBlock(BuilderAction action) {
     return action == BuilderAction::Loop || action == BuilderAction::IfWindow ||
-           action == BuilderAction::IfPixel;
+           action == BuilderAction::IfPixel || action == BuilderAction::IfPicture;
 }
 
 std::string formatBuilderStep(const BuilderStep& step) {
@@ -147,6 +149,21 @@ std::string formatBuilderStep(const BuilderStep& step) {
             oss << " {\n" << indentLines(body) << "\n}";
             return oss.str();
         }
+        case BuilderAction::IfPicture: {
+            const std::string body = formatBuilderScript(step.body);
+            if (body.empty() || step.image_path.empty()) return {};
+            std::ostringstream oss;
+            oss << "if ImageExists(" << quoted(step.image_path);
+            if (step.image_tolerance > 0) oss << ", tolerance=" << step.image_tolerance;
+            if (step.image_scale != 100) oss << ", scale=" << step.image_scale;
+            if (step.image_ignore_set) {
+                oss << ", ignore=0x" << std::uppercase << std::hex << std::setw(6)
+                    << std::setfill('0') << (step.image_ignore & 0xFFFFFFu) << std::setfill(' ')
+                    << std::dec;
+            }
+            oss << ") {\n" << indentLines(body) << "\n}";
+            return oss.str();
+        }
     }
     return {};
 }
@@ -169,23 +186,13 @@ std::vector<BuilderStep>* builderTarget(std::vector<BuilderStep>& steps,
     return current;
 }
 
-bool wrapSelected(std::vector<BuilderStep>& steps, BuilderAction block_kind,
-                  const std::string& window_title, int loop_count, int pixel_x, int pixel_y,
-                  unsigned int color, int tolerance) {
+bool wrapSelectedWith(std::vector<BuilderStep>& steps, BuilderStep block) {
     std::vector<BuilderStep> moved;
     for (const auto& step : steps) {
         if (step.selected) moved.push_back(step);
     }
     if (moved.empty()) return false;
 
-    BuilderStep block;
-    block.action = block_kind;
-    block.window_title = window_title;
-    block.loop_count = loop_count;
-    block.pixel_x = pixel_x;
-    block.pixel_y = pixel_y;
-    block.color = color;
-    block.tolerance = tolerance;
     block.body = std::move(moved);
     for (auto& inner : block.body)
         inner.selected = false;
@@ -206,20 +213,42 @@ bool wrapSelected(std::vector<BuilderStep>& steps, BuilderAction block_kind,
     return true;
 }
 
-int wrapSelectedAnywhere(std::vector<BuilderStep>& steps, BuilderAction block_kind,
-                         const std::string& window_title, int loop_count, int pixel_x, int pixel_y,
-                         unsigned int color, int tolerance) {
+int wrapSelectedAnywhereWith(std::vector<BuilderStep>& steps, const BuilderStep& block_template) {
     int made = 0;
     for (auto& step : steps) {
         if (!builderActionIsBlock(step.action)) continue;
-        made += wrapSelectedAnywhere(step.body, block_kind, window_title, loop_count, pixel_x,
-                                     pixel_y, color, tolerance);
+        made += wrapSelectedAnywhereWith(step.body, block_template);
     }
-    if (wrapSelected(steps, block_kind, window_title, loop_count, pixel_x, pixel_y, color,
-                     tolerance)) {
-        ++made;
-    }
+    if (wrapSelectedWith(steps, block_template)) ++made;
     return made;
+}
+
+bool wrapSelected(std::vector<BuilderStep>& steps, BuilderAction block_kind,
+                  const std::string& window_title, int loop_count, int pixel_x, int pixel_y,
+                  unsigned int color, int tolerance) {
+    BuilderStep block;
+    block.action = block_kind;
+    block.window_title = window_title;
+    block.loop_count = loop_count;
+    block.pixel_x = pixel_x;
+    block.pixel_y = pixel_y;
+    block.color = color;
+    block.tolerance = tolerance;
+    return wrapSelectedWith(steps, block);
+}
+
+int wrapSelectedAnywhere(std::vector<BuilderStep>& steps, BuilderAction block_kind,
+                         const std::string& window_title, int loop_count, int pixel_x, int pixel_y,
+                         unsigned int color, int tolerance) {
+    BuilderStep block;
+    block.action = block_kind;
+    block.window_title = window_title;
+    block.loop_count = loop_count;
+    block.pixel_x = pixel_x;
+    block.pixel_y = pixel_y;
+    block.color = color;
+    block.tolerance = tolerance;
+    return wrapSelectedAnywhereWith(steps, block);
 }
 
 std::string formatBuilderScript(const std::vector<BuilderStep>& steps) {

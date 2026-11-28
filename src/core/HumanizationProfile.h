@@ -28,6 +28,19 @@ struct HumanizationProfile {
     double path_base_ms = 150.0;
     double path_fitts_ms = 110.0;
     double path_wobble_px = 0.8;
+    // How the cursor speeds up and slows down along the curve: "jerk" is the
+    // smooth minimum jerk shape, "ease" is a plain in-out, and "asymmetric"
+    // starts quicker and settles for longer, which is what a hand does on a
+    // short reach.
+    std::string velocity_profile = "jerk";
+    // The width the move aims at, in pixels, for the Fitts timing. A wide button
+    // is easier to hit, so it is reached sooner than a single pixel.
+    double path_target_width = 20.0;
+    // How often the executor samples the path. Separate from the duration, so a
+    // long move isn't forced into coarse steps by its own length.
+    double step_interval_ms = 4.0;
+    // Points used to settle back onto the target after an overshoot.
+    int path_correction_steps = 3;
     double pause_probability = 0.03;
     double pause_ms_min = 40.0;
     double pause_ms_max = 120.0;

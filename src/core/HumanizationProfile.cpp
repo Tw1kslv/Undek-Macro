@@ -209,6 +209,10 @@ bool HumanizationProfile::loadFromFile(const std::string& path, HumanizationProf
     getd("path_base_ms", parsed.path_base_ms);
     getd("path_fitts_ms", parsed.path_fitts_ms);
     getd("path_wobble_px", parsed.path_wobble_px);
+    gets("velocity_profile", parsed.velocity_profile);
+    getd("path_target_width", parsed.path_target_width);
+    getd("step_interval_ms", parsed.step_interval_ms);
+    geti("path_correction_steps", parsed.path_correction_steps);
     getd("pause_probability", parsed.pause_probability);
     getd("pause_ms_min", parsed.pause_ms_min);
     getd("pause_ms_max", parsed.pause_ms_max);
@@ -275,6 +279,10 @@ bool HumanizationProfile::saveToFile(const std::string& path) const {
     j["path_base_ms"] = path_base_ms;
     j["path_fitts_ms"] = path_fitts_ms;
     j["path_wobble_px"] = path_wobble_px;
+    j["velocity_profile"] = velocity_profile;
+    j["path_target_width"] = path_target_width;
+    j["step_interval_ms"] = step_interval_ms;
+    j["path_correction_steps"] = path_correction_steps;
     j["pause_probability"] = pause_probability;
     j["pause_ms_min"] = pause_ms_min;
     j["pause_ms_max"] = pause_ms_max;
@@ -342,6 +350,8 @@ bool HumanizationProfile::validate(std::string& error) const {
         {"path_wobble_px", path_wobble_px},
         {"path_base_ms", path_base_ms},
         {"path_fitts_ms", path_fitts_ms},
+        {"path_target_width", path_target_width},
+        {"step_interval_ms", step_interval_ms},
         {"overshoot_probability", overshoot_probability},
         {"overshoot_pixels_min", overshoot_pixels_min},
         {"overshoot_pixels_max", overshoot_pixels_max},
@@ -454,6 +464,20 @@ bool HumanizationProfile::validate(std::string& error) const {
     if (path_base_ms > 60000.0 || path_fitts_ms > 60000.0)
         return fail("path timings must be <= 60000 ms");
     if (path_wobble_px > 1000.0) return fail("path_wobble_px must be <= 1000");
+    // A target narrower than a pixel turns the Fitts term into a strange curve,
+    // and a wide one makes every move the same length.
+    if (path_target_width < 1.0 || path_target_width > 1000.0)
+        return fail("path_target_width must be between 1 and 1000");
+    if (step_interval_ms < 1.0 || step_interval_ms > 50.0)
+        return fail("step_interval_ms must be between 1 and 50");
+    if (path_correction_steps < 1 || path_correction_steps > 10)
+        return fail("path_correction_steps must be between 1 and 10");
+
+    std::string velocity = velocity_profile;
+    std::transform(velocity.begin(), velocity.end(), velocity.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (velocity != "jerk" && velocity != "ease" && velocity != "asymmetric")
+        return fail("velocity_profile must be jerk, ease or asymmetric");
     if (overshoot_pixels_max > 10000.0) return fail("overshoot_pixels_max must be <= 10000");
     if (pause_ms_max > 3600000.0) return fail("pause_ms_max must be <= 3600000");
     if (micro_stall_max_ms > 60000.0) return fail("micro_stall_max_ms must be <= 60000");

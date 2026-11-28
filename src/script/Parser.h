@@ -11,7 +11,7 @@ namespace undek::script {
 class Parser {
 public:
     explicit Parser(std::vector<Token> tokens, int include_depth = 0, int source_id = 0,
-                    std::string base_dir = {});
+                    std::string base_dir = {}, std::string source_name = {});
     Program parse();
 
 private:
@@ -50,6 +50,10 @@ private:
     void synchronize();
 
     SearchArea parseRegionArg();
+    int parseImageScale();
+    int parseImageIndex();
+    unsigned int parseImageIgnore();
+    unsigned int expectColor(const char* msg);
     std::string parseKeyArg();
     std::string parseOptionalButtonArg();
     Vec2 parsePointExpr(std::unique_ptr<PointExpr>& out);
@@ -70,6 +74,9 @@ private:
     // The folder the file being parsed lives in, so `include` finds a script kept
     // beside it the same way a picture is found.
     std::string base_dir_;
+    // The include that brought this file in, so its errors name the file they
+    // are in rather than looking like the parent's.
+    std::string source_name_;
     std::vector<std::string> errors_;
 };
 

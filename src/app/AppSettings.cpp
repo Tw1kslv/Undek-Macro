@@ -44,7 +44,14 @@ bool AppSettings::load(const std::string& path) {
     get_hotkey("show_hotkey", show_hotkey);
     get_hotkey("stealth_hotkey", stealth_hotkey);
     get_hotkey("picker_hotkey", picker_hotkey);
+    get_hotkey("grab_hotkey", grab_hotkey);
     get_hotkey("pause_hotkey", pause_hotkey);
+    // Only the three the grab can write, so a hand edited file can't ask for a
+    // format nothing reads back.
+    if (j.contains("grab_format") && j["grab_format"].is_string()) {
+        const std::string value = j["grab_format"].get<std::string>();
+        if (value == "bmp" || value == "png" || value == "jpg") grab_format = value;
+    }
     getb("toggle_sound", toggle_sound);
     if (j.contains("toggle_sound_volume") && j["toggle_sound_volume"].is_number()) {
         // The panel's slider is 0-100; a hand-edited file could say anything.
@@ -61,6 +68,8 @@ bool AppSettings::save(const std::string& path) const {
     j["show_hotkey"] = show_hotkey;
     j["stealth_hotkey"] = stealth_hotkey;
     j["picker_hotkey"] = picker_hotkey;
+    j["grab_hotkey"] = grab_hotkey;
+    j["grab_format"] = grab_format;
     j["pause_hotkey"] = pause_hotkey;
     j["toggle_sound"] = toggle_sound;
     j["toggle_sound_volume"] = toggle_sound_volume;

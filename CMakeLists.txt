@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(UndekMacro VERSION 1.29.0 LANGUAGES CXX)
+project(UndekMacro VERSION 1.30.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +45,8 @@ endif()
 
 set(UNDEK_CORE_SOURCES
     src/core/Vec2.h
+    third_party/stb_image.h
+    third_party/stb_image_write.h
     src/core/HumanizationProfile.cpp
     src/core/HumanizationSession.cpp
     src/core/RandomizationEngine.cpp
@@ -67,6 +69,7 @@ set(UNDEK_CORE_SOURCES
     src/script/Checker.cpp
     src/script/PicturePath.cpp
     src/script/FunctionRegistry.cpp
+    src/script/PluginLoader.cpp
     src/app/ScriptRunner.cpp
     src/app/AppPaths.cpp
     src/app/AppSettings.cpp
@@ -104,6 +107,7 @@ if(WIN32)
         src/editor/MacroBuilder.cpp
         src/editor/UiTheme.cpp
         src/editor/TrayIcon.cpp
+        src/editor/GrabOverlay.cpp
     )
     set(UNDEK_IMGUI_SOURCES
         ${imgui_SOURCE_DIR}/imgui.cpp
@@ -124,6 +128,7 @@ if(WIN32)
 
     target_include_directories(undek PRIVATE
         ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/third_party
         ${UNDEK_JSON_INCLUDE}
         ${imgui_SOURCE_DIR}
         ${imgui_SOURCE_DIR}/backends
@@ -135,7 +140,8 @@ if(WIN32)
         UNDEK_VERSION="${PROJECT_VERSION}"
     )
     set_target_properties(undek PROPERTIES WIN32_EXECUTABLE TRUE)
-    target_link_libraries(undek PRIVATE user32 gdi32 d3d11 dxgi shell32 winmm dwmapi)
+    # msimg32 is AlphaBlend, which the grab uses to dim the frozen screen.
+    target_link_libraries(undek PRIVATE user32 gdi32 msimg32 d3d11 dxgi shell32 winmm dwmapi)
 endif()
 
 if(UNDEK_BUILD_TESTS)
@@ -146,6 +152,7 @@ if(UNDEK_BUILD_TESTS)
     target_include_directories(test_gaussian PRIVATE ${CMAKE_SOURCE_DIR}/src ${UNDEK_JSON_INCLUDE})
 
     add_executable(test_script tests/test_script.cpp
+        src/script/PluginLoader.cpp
         src/core/HumanizationProfile.cpp src/core/HumanizationSession.cpp src/core/RandomizationEngine.cpp
         src/core/PathGenerator.cpp src/util/AtomicFile.cpp src/core/ScanKey.cpp src/core/RunSlot.cpp src/core/ProfileStats.cpp
         src/vision/Image.cpp src/vision/ScreenGrab.cpp
@@ -160,13 +167,15 @@ if(UNDEK_BUILD_TESTS)
         src/input/InputRecorder.cpp
         src/bindings/MousePressQueue.cpp
         src/editor/RecordedActions.cpp src/editor/MacroBuilder.cpp src/editor/MacroLibrary.cpp)
-    target_include_directories(test_script PRIVATE ${CMAKE_SOURCE_DIR}/src ${UNDEK_JSON_INCLUDE})
+    target_include_directories(test_script PRIVATE ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/third_party ${UNDEK_JSON_INCLUDE})
+    target_link_libraries(test_script PRIVATE ${CMAKE_DL_LIBS})
     target_compile_definitions(test_script PRIVATE
         UNDEK_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples"
         UNDEK_PROFILES_DIR="${CMAKE_SOURCE_DIR}/profiles")
     if(WIN32)
         target_compile_definitions(test_script PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        target_link_libraries(test_script PRIVATE user32 gdi32)
+        target_link_libraries(test_script PRIVATE user32 gdi32 winmm)
     endif()
 
     add_executable(test_bezier tests/test_bezier.cpp src/core/HumanizationProfile.cpp
@@ -175,7 +184,8 @@ if(UNDEK_BUILD_TESTS)
     target_include_directories(test_bezier PRIVATE ${CMAKE_SOURCE_DIR}/src ${UNDEK_JSON_INCLUDE})
 
     add_executable(test_vision tests/test_vision.cpp src/vision/Image.cpp)
-    target_include_directories(test_vision PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(test_vision PRIVATE ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/third_party)
 
     add_executable(test_firstrun tests/test_firstrun.cpp src/app/FirstRun.cpp
         src/core/HumanizationProfile.cpp src/util/AtomicFile.cpp src/bindings/BindingConfig.cpp
@@ -188,7 +198,23 @@ if(UNDEK_BUILD_TESTS)
     add_executable(test_robustness tests/test_robustness.cpp src/script/Lexer.cpp
         src/script/Parser.cpp src/script/BuiltinFunctions.cpp src/script/FunctionRegistry.cpp
         src/vision/Image.cpp src/app/AppPaths.cpp)
-    target_include_directories(test_robustness PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(test_robustness PRIVATE ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/third_party)
+
+    # A plugin that the loader test can actually load. Built as a library so the
+    # exported entry point is the same one a user's DLL would offer.
+    add_library(undek_test_plugin MODULE tests/test_plugin_hello.cpp)
+    target_include_directories(undek_test_plugin PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    set_target_properties(undek_test_plugin PROPERTIES
+        PREFIX "" OUTPUT_NAME "hello_plugin"
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins)
+
+    add_executable(test_plugin tests/test_plugin.cpp src/script/PluginLoader.cpp
+        src/script/FunctionRegistry.cpp)
+    target_include_directories(test_plugin PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(test_plugin PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(test_plugin undek_test_plugin)
 
     find_package(Threads REQUIRED)
     add_executable(test_functions tests/test_functions.cpp src/script/FunctionRegistry.cpp)
@@ -202,6 +228,10 @@ if(UNDEK_BUILD_TESTS)
     add_test(NAME robustness COMMAND test_robustness)
     add_test(NAME functions COMMAND test_functions)
     add_test(NAME firstrun COMMAND test_firstrun)
+    # The folder the module actually landed in, not build/plugins: a multi
+    # config generator tucks it into build/plugins/Release, where a test handed
+    # the top folder finds no .dll at all.
+    add_test(NAME plugin COMMAND test_plugin $<TARGET_FILE_DIR:undek_test_plugin>)
 endif()
 
 # Fuzzers need clang, because libFuzzer comes with it. They aren't built by
@@ -217,10 +247,12 @@ if(UNDEK_BUILD_FUZZERS)
     add_executable(fuzz_script fuzz/fuzz_script.cpp
         src/script/Lexer.cpp src/script/Parser.cpp src/script/BuiltinFunctions.cpp
         src/script/FunctionRegistry.cpp src/vision/Image.cpp src/app/AppPaths.cpp)
-    target_include_directories(fuzz_script PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(fuzz_script PRIVATE ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/third_party)
 
     add_executable(fuzz_bmp fuzz/fuzz_bmp.cpp src/vision/Image.cpp)
-    target_include_directories(fuzz_bmp PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(fuzz_bmp PRIVATE ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/third_party)
 
     foreach(target fuzz_script fuzz_bmp)
         target_compile_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined -g)

@@ -21,6 +21,7 @@ enum class BuilderAction {
     Loop,
     IfWindow,
     IfPixel,
+    IfPicture,
 };
 
 struct BuilderStep {
@@ -39,6 +40,14 @@ struct BuilderStep {
     int pixel_y = 0;
     unsigned int color = 0xFFFFFFu;
     int tolerance = 0;
+
+    // Picture checks, which are the same arguments ImageExists takes.
+    std::string image_path;
+    int image_tolerance = 12;
+    int image_scale = 100;
+    bool image_ignore_set = false;
+    unsigned int image_ignore = 0;
+
     std::vector<BuilderStep> body; // Loop / if blocks
 };
 
@@ -62,6 +71,11 @@ std::string builderStepSummary(const BuilderStep& step);
 std::vector<BuilderStep>* builderTarget(std::vector<BuilderStep>& steps,
                                         const std::vector<int>& path);
 
+// Moves the ticked steps into the block it is given, in place. Returns false
+// when nothing was ticked. The block's fields say what the check is, its body
+// is replaced by the ticked steps.
+bool wrapSelectedWith(std::vector<BuilderStep>& steps, BuilderStep block);
+
 // Moves the ticked steps into one block of the given kind, in place. Returns
 // false when nothing was ticked.
 bool wrapSelected(std::vector<BuilderStep>& steps, BuilderAction block_kind,
@@ -70,6 +84,7 @@ bool wrapSelected(std::vector<BuilderStep>& steps, BuilderAction block_kind,
 
 // Same thing, but for ticked steps at any depth: each level wraps its own
 // selection. Returns how many blocks were made.
+int wrapSelectedAnywhereWith(std::vector<BuilderStep>& steps, const BuilderStep& block_template);
 int wrapSelectedAnywhere(std::vector<BuilderStep>& steps, BuilderAction block_kind,
                          const std::string& window_title = {}, int loop_count = 3, int pixel_x = 0,
                          int pixel_y = 0, unsigned int color = 0xFFFFFFu, int tolerance = 0);

@@ -1,5 +1,6 @@
 #include "vision/Image.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -234,6 +235,176 @@ int main() {
               "an unset region searches the whole screen");
     }
 
+    // A corner the colour of the background everywhere is a weak test, so the
+    // search leans on the pixels inside the template. It still has to agree
+    // with the whole template either way.
+    {
+        undek::ImageFrame screen = makeFrame(70, 50, 0x203040);
+        undek::ImageFrame patch = makeFrame(4, 4, 0x203040);
+        patch.pixels[1 * 4 + 2] = 0xFFFF00;
+        patch.pixels[2 * 4 + 1] = 0x00FF00;
+
+        // Only the bright pixel is on screen, and the green one the template
+        // also asks for is nowhere, so this is not the picture.
+        screen.pixels[static_cast<size_t>(20 + 1) * screen.width + (30 + 2)] = 0xFFFF00;
+        check(!undek::findImage(screen, patch).has_value(),
+              "a template with a flat corner is not found where one pixel lines up");
+
+        for (int y = 0; y < patch.height; ++y) {
+            for (int x = 0; x < patch.width; ++x) {
+                screen.pixels[static_cast<size_t>(20 + y) * screen.width + (30 + x)] =
+                    patch.pixels[static_cast<size_t>(y) * patch.width + x];
+            }
+        }
+        const auto hit = undek::findImage(screen, patch);
+        check(hit && hit->x == 30 && hit->y == 20,
+              "a template with a flat corner is found where it actually sits");
+        check(hit && hit->score == 1.0, "the whole template still scores 1.0");
+    }
+
+    // A crop is the piece of a frame inside a rectangle the editor picked
+    {
+        undek::ImageFrame screen = makeFrame(10, 8, 0x000000);
+        screen.origin_x = -100;
+        screen.origin_y = -50;
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 10; ++x) {
+                screen.pixels[static_cast<size_t>(y) * 10 + x] =
+                    0x100000u + static_cast<uint32_t>(y * 10 + x);
+            }
+        }
+
+        undek::ImageFrame cut;
+        std::string err;
+        check(undek::cropFrame(screen, 2, 3, 4, 2, cut, err),
+              "a rectangle inside the frame crops: " + err);
+        check(cut.width == 4 && cut.height == 2, "the crop has the size that was asked for");
+        check(cut.at(0, 0) == screen.at(2, 3) && cut.at(3, 1) == screen.at(5, 4),
+              "the crop holds the pixels under the rectangle");
+        check(cut.origin_x == -98 && cut.origin_y == -47,
+              "the crop knows which desktop point it came from");
+
+        check(!undek::cropFrame(screen, 8, 0, 4, 2, cut, err),
+              "a rectangle past the edge is refused (" + err + ")");
+        check(!undek::cropFrame(screen, 0, 0, 0, 4, cut, err),
+              "an empty rectangle is refused (" + err + ")");
+    }
+
+    // The template can be resampled before it is compared, which is what a
+    // picture cropped at 100% needs on a display that draws the game larger
+    {
+        undek::ImageFrame screen = makeFrame(60, 40, 0x203040);
+        undek::ImageFrame small = makeFrame(4, 3, 0);
+        for (int y = 0; y < small.height; ++y) {
+            for (int x = 0; x < small.width; ++x) {
+                small.pixels[static_cast<size_t>(y) * small.width + x] =
+                    ((x + y * 2) % 3 == 0) ? 0xFF0000u : 0x00AAFFu;
+            }
+        }
+        // The screen shows it at twice the size.
+        for (int y = 0; y < 6; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                screen.pixels[static_cast<size_t>(20 + y) * 60 + (30 + x)] = small.at(x / 2, y / 2);
+            }
+        }
+
+        check(!undek::findImage(screen, small).has_value(),
+              "a picture at the wrong size doesn't match as it is");
+
+        undek::MatchOptions twice;
+        twice.scale_percent = 200;
+        const auto hit = undek::findImage(screen, small, 0, nullptr, true, {}, 1, twice);
+        check(hit && hit->x == 30 && hit->y == 20, "scale=200 finds the doubled picture");
+        check(hit && hit->width == 8 && hit->height == 6,
+              "the match is the size that was found, not the file's size");
+    }
+
+    // The ignore colour makes the pixels it covers holes in the template, so an
+    // animation behind the crop doesn't have to match
+    {
+        undek::ImageFrame screen = makeFrame(50, 30, 0x101820);
+        undek::ImageFrame patch = makeFrame(4, 4, 0x00CC66);
+        patch.pixels[1 * 4 + 1] = 0xFF00FF;
+        patch.pixels[2 * 4 + 2] = 0xFF00FF;
+
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                if ((x == 1 && y == 1) || (x == 2 && y == 2)) continue;
+                screen.pixels[static_cast<size_t>(10 + y) * 50 + (20 + x)] = patch.at(x, y);
+            }
+        }
+        // What is actually behind the two holes is different every frame.
+        screen.pixels[static_cast<size_t>(11) * 50 + 21] = 0x123456;
+        screen.pixels[static_cast<size_t>(12) * 50 + 22] = 0x654321;
+
+        check(!undek::findImage(screen, patch).has_value(), "the hole pixels stop an exact match");
+
+        undek::MatchOptions holes;
+        holes.ignore_set = true;
+        holes.ignore_color = 0xFF00FF;
+        const auto hit = undek::findImage(screen, patch, 0, nullptr, true, {}, 1, holes);
+        check(hit && hit->x == 20 && hit->y == 10, "ignore= makes those pixels a hole");
+        check(hit && hit->score == 1.0, "a match through the holes still scores 1.0");
+    }
+
+    // Copies are counted by where they start, so the second one can be asked for
+    {
+        undek::ImageFrame screen = makeFrame(80, 40, 0x203040);
+        undek::ImageFrame patch = makeFrame(3, 3, 0xEEEEEE);
+        patch.pixels[4] = 0x000000;
+        const int spots[3][2] = {{5, 5}, {40, 8}, {20, 25}};
+        for (const auto& spot : spots) {
+            for (int y = 0; y < 3; ++y) {
+                for (int x = 0; x < 3; ++x) {
+                    screen.pixels[static_cast<size_t>(spot[1] + y) * 80 + (spot[0] + x)] =
+                        patch.at(x, y);
+                }
+            }
+        }
+
+        const auto first = undek::findImage(screen, patch, 0, nullptr, true);
+        check(first && first->x == 5 && first->y == 5, "the first copy is the top one");
+        const auto second = undek::findImage(screen, patch, 0, nullptr, true, {}, 2);
+        check(second && second->x == 40 && second->y == 8,
+              "index=2 is the next copy in scan order");
+        const auto third = undek::findImage(screen, patch, 0, nullptr, true, {}, 3);
+        check(third && third->x == 20 && third->y == 25, "index=3 is the last copy");
+
+        undek::SearchReport report;
+        check(!undek::findImage(screen, patch, 0, nullptr, true, {}, 4, {}, &report).has_value(),
+              "asking for a fourth copy finds nothing");
+        check(report.matches == 3, "the report says how many copies there were (got " +
+                                       std::to_string(report.matches) + ")");
+    }
+
+    // A miss says where it got closest and the tolerance that spot would need
+    {
+        undek::ImageFrame screen = makeFrame(60, 40, 0x203040);
+        undek::ImageFrame patch = makeFrame(4, 4, 0x8090A0);
+        patch.pixels[5] = 0xC00000;
+        const auto fade = [](uint32_t c) {
+            const auto down = [](int channel) {
+                return (std::max)(0, channel - 10);
+            };
+            return (static_cast<uint32_t>(down(static_cast<int>((c >> 16) & 0xFF))) << 16) |
+                   (static_cast<uint32_t>(down(static_cast<int>((c >> 8) & 0xFF))) << 8) |
+                   static_cast<uint32_t>(down(static_cast<int>(c & 0xFF)));
+        };
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                screen.pixels[static_cast<size_t>(12 + y) * 60 + (22 + x)] = fade(patch.at(x, y));
+            }
+        }
+
+        undek::SearchReport report;
+        check(!undek::findImage(screen, patch, 4, nullptr, true, {}, 1, {}, &report).has_value(),
+              "a picture ten off every channel is not a match at tolerance 4");
+        check(report.has_closest && report.closest_x == 22 && report.closest_y == 12,
+              "the report names the position it got closest at");
+        check(report.needed_tolerance == 10, "and the tolerance that position would need (got " +
+                                                 std::to_string(report.needed_tolerance) + ")");
+    }
+
     // Broken headers are refused with a reason, not an empty frame
     {
         std::string err;
@@ -381,6 +552,32 @@ int main() {
         std::remove(bmp.c_str());
     }
 
+    // A template with no detail has no anchor to reject a candidate with, so the
+    // scan falls back to the full compare and still lands where the picture is
+    {
+        undek::ImageFrame uniform_screen = makeFrame(20, 16, 0x101010);
+        undek::ImageFrame uniform = makeFrame(4, 4, 0x808080);
+        for (int y = 5; y < 9; ++y) {
+            for (int x = 7; x < 11; ++x) {
+                uniform_screen.pixels[static_cast<size_t>(y) * 20 + x] = 0x808080;
+            }
+        }
+
+        const auto one = undek::findImage(uniform_screen, uniform, 0, nullptr, true);
+        check(one && one->x == 7 && one->y == 5, "a uniform template is found where it fits");
+
+        undek::ImageFrame elsewhere = makeFrame(20, 16, 0x101010);
+        check(!undek::findImage(elsewhere, uniform, 0).has_value(),
+              "a uniform template isn't found on a screen that doesn't hold it");
+
+        undek::SearchReport report;
+        check(!undek::findImage(elsewhere, uniform, 0, nullptr, false, {}, 1, {}, &report)
+                   .has_value(),
+              "the nearest spot is only a report");
+        check(report.has_closest && report.needed_tolerance > 0,
+              "a uniform miss still says what tolerance it would have needed");
+    }
+
     // A checkpoint gets to interrupt a long scan
     {
         undek::ImageFrame screen = makeFrame(60, 40, 0x203040);
@@ -400,6 +597,227 @@ int main() {
 
     check(undek::channelDistance(0x102030, 0x132333) == 3, "channel distance is the worst channel");
     check(undek::channelDistance(0xFFFFFF, 0x000000) == 255, "channel distance spans 0-255");
+
+    // A PNG has to arrive as the same pixels a BMP would. The encoder here
+    // writes zlib "stored" blocks, so the test doesn't need a picture on disk
+    // and can't drift from what the decoder expects.
+    {
+        const auto be32 = [](std::vector<uint8_t>& out, uint32_t v) {
+            out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+            out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+            out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            out.push_back(static_cast<uint8_t>(v & 0xFF));
+        };
+        const auto crc32 = [](const std::vector<uint8_t>& data) {
+            static uint32_t table[256];
+            static bool built = false;
+            if (!built) {
+                for (uint32_t n = 0; n < 256; ++n) {
+                    uint32_t c = n;
+                    for (int k = 0; k < 8; ++k)
+                        c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                    table[n] = c;
+                }
+                built = true;
+            }
+            uint32_t c = 0xFFFFFFFFu;
+            for (uint8_t byte : data)
+                c = table[(c ^ byte) & 0xFF] ^ (c >> 8);
+            return c ^ 0xFFFFFFFFu;
+        };
+        const auto adler32 = [](const std::vector<uint8_t>& data) {
+            uint32_t a = 1;
+            uint32_t b = 0;
+            for (uint8_t byte : data) {
+                a = (a + byte) % 65521;
+                b = (b + a) % 65521;
+            }
+            return (b << 16) | a;
+        };
+        const auto chunk = [&](std::vector<uint8_t>& png, const char* type,
+                               const std::vector<uint8_t>& body) {
+            be32(png, static_cast<uint32_t>(body.size()));
+            const size_t start = png.size();
+            for (int i = 0; i < 4; ++i)
+                png.push_back(static_cast<uint8_t>(type[i]));
+            png.insert(png.end(), body.begin(), body.end());
+            be32(png, crc32(std::vector<uint8_t>(png.begin() + start, png.end())));
+        };
+        const auto makePng = [&](int w, int h, const std::vector<uint32_t>& px) {
+            std::vector<uint8_t> raw;
+            raw.reserve(static_cast<size_t>(h) * (1 + 3 * w));
+            for (int y = 0; y < h; ++y) {
+                raw.push_back(0);
+                for (int x = 0; x < w; ++x) {
+                    const uint32_t p = px[static_cast<size_t>(y) * w + x];
+                    raw.push_back(static_cast<uint8_t>((p >> 16) & 0xFF));
+                    raw.push_back(static_cast<uint8_t>((p >> 8) & 0xFF));
+                    raw.push_back(static_cast<uint8_t>(p & 0xFF));
+                }
+            }
+            std::vector<uint8_t> zlib{0x78, 0x01};
+            for (size_t off = 0; off < raw.size();) {
+                const size_t n = (std::min)(static_cast<size_t>(65535), raw.size() - off);
+                const uint32_t inverse = static_cast<uint32_t>(~n);
+                zlib.push_back(off + n == raw.size() ? 1 : 0);
+                zlib.push_back(static_cast<uint8_t>(n & 0xFF));
+                zlib.push_back(static_cast<uint8_t>((n >> 8) & 0xFF));
+                zlib.push_back(static_cast<uint8_t>(inverse & 0xFF));
+                zlib.push_back(static_cast<uint8_t>((inverse >> 8) & 0xFF));
+                zlib.insert(zlib.end(), raw.begin() + off, raw.begin() + off + n);
+                off += n;
+            }
+            be32(zlib, adler32(raw));
+
+            std::vector<uint8_t> png{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+            std::vector<uint8_t> ihdr;
+            be32(ihdr, static_cast<uint32_t>(w));
+            be32(ihdr, static_cast<uint32_t>(h));
+            ihdr.push_back(8);
+            ihdr.push_back(2);
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            chunk(png, "IHDR", ihdr);
+            chunk(png, "IDAT", zlib);
+            chunk(png, "IEND", {});
+            return png;
+        };
+
+        const std::vector<uint32_t> pixels{0xFF0000, 0x00FF00, 0x0000FF,
+                                           0x112233, 0x445566, 0x778899};
+        const std::vector<uint8_t> png = makePng(3, 2, pixels);
+        undek::ImageFrame decoded;
+        std::string png_error;
+        check(undek::decodeImage(png, decoded, png_error), "a PNG decodes: " + png_error);
+        check(decoded.width == 3 && decoded.height == 2, "a PNG keeps its size");
+        check(decoded.valid() && decoded.pixels == pixels,
+              "a PNG's pixels arrive in the same order a BMP's do");
+
+        const std::string png_path = "test_decoded.png";
+        {
+            std::ofstream file(png_path, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(png.data()),
+                       static_cast<std::streamsize>(png.size()));
+        }
+        undek::ImageFrame loaded;
+        std::string load_error;
+        check(undek::loadImage(png_path, loaded, load_error),
+              "loadImage reads a PNG from disk: " + load_error);
+        std::remove(png_path.c_str());
+
+        undek::ImageFrame junk;
+        std::string truncated_error;
+        check(!undek::decodeImage(std::vector<uint8_t>(png.begin(), png.begin() + 20), junk,
+                                  truncated_error),
+              "a cut off PNG is refused");
+        std::string nonsense_error;
+        check(!undek::decodeImage(std::vector<uint8_t>{1, 2, 3, 4, 5, 6}, junk, nonsense_error),
+              "bytes that aren't a picture are refused");
+        check(nonsense_error.find("BMP, PNG or JPG") != std::string::npos,
+              "the refusal names the formats it takes");
+
+        // The grab saves what it cut in whichever of the three formats the user
+        // picked, so each one has to come back through the same reader a
+        // template load goes through.
+        undek::ImageFrame cut = makeFrame(6, 4, 0x000000);
+        for (int y = 0; y < cut.height; ++y) {
+            for (int x = 0; x < cut.width; ++x) {
+                cut.pixels[static_cast<size_t>(y) * cut.width + x] =
+                    (static_cast<uint32_t>(x * 40) << 16) | (static_cast<uint32_t>(y * 60) << 8) |
+                    0x40u;
+            }
+        }
+
+        std::string save_error;
+        check(undek::saveImage("test_grab.bmp", cut, save_error),
+              "a BMP saves by extension: " + save_error);
+        undek::ImageFrame bmp_back;
+        check(undek::loadImage("test_grab.bmp", bmp_back, load_error) &&
+                  bmp_back.pixels == cut.pixels,
+              "the BMP a grab writes reads back pixel for pixel: " + load_error);
+
+        check(undek::saveImage("test_grab.png", cut, save_error),
+              "a PNG saves by extension: " + save_error);
+        undek::ImageFrame png_back;
+        check(undek::loadImage("test_grab.png", png_back, load_error) &&
+                  png_back.width == cut.width && png_back.height == cut.height &&
+                  png_back.pixels == cut.pixels,
+              "a PNG comes back pixel for pixel, which is why it is lossless: " + load_error);
+
+        check(undek::saveImage("test_grab.JPG", cut, save_error),
+              "the extension is matched without its case: " + save_error);
+        undek::ImageFrame jpg_back;
+        check(undek::loadImage("test_grab.JPG", jpg_back, load_error) &&
+                  jpg_back.width == cut.width && jpg_back.height == cut.height,
+              "a JPEG keeps the size of the crop: " + load_error);
+        int worst = 0;
+        for (size_t i = 0; i < cut.pixels.size() && i < jpg_back.pixels.size(); ++i) {
+            worst = (std::max)(worst, undek::channelDistance(cut.pixels[i], jpg_back.pixels[i]));
+        }
+        check(worst <= 40,
+              "a JPEG at quality 90 is near enough that a template still matches: worst "
+              "channel " +
+                  std::to_string(worst));
+
+        std::string refusal;
+        check(!undek::saveImage("test_grab.gif", cut, refusal),
+              "an extension nothing reads back is refused");
+        check(refusal.find(".bmp") != std::string::npos,
+              "the refusal names the formats a grab can write: " + refusal);
+
+        std::remove("test_grab.bmp");
+        std::remove("test_grab.png");
+        std::remove("test_grab.JPG");
+    }
+
+    // Colour searches run over a whole frame, which is what makes them useful
+    // when the pixel that matters isn't at a known coordinate.
+    {
+        undek::ImageFrame screen = makeFrame(20, 10, 0x101010);
+        screen.pixels[static_cast<size_t>(2) * 20 + 15] = 0xFF0000;
+        screen.pixels[static_cast<size_t>(7) * 20 + 3] = 0xFF0000;
+
+        const auto first = undek::findColor(screen, 0xFF0000, 0);
+        check(first && first->x == 15 && first->y == 2,
+              "FindColor takes the first match in reading order");
+
+        const auto nearest = undek::findNearestColor(screen, 0xFF0000, 2, 8);
+        check(nearest && nearest->x == 3 && nearest->y == 7,
+              "the spiral takes the match nearest its centre");
+
+        check(!undek::findColor(screen, 0x00FF00).has_value(),
+              "a colour that isn't there isn't found");
+        check(undek::findColor(screen, 0xFE0101, 4).has_value(), "tolerance covers a near match");
+        check(!undek::findColor(screen, 0xFE0101, 0).has_value(),
+              "without tolerance the pixel has to be exact");
+
+        undek::SearchArea corner;
+        corner.width = 10;
+        corner.height = 10;
+        const auto inside = undek::findColor(screen, 0xFF0000, 0, corner);
+        check(inside && inside->x == 3 && inside->y == 7, "a region limits the colour search");
+        undek::SearchArea elsewhere;
+        elsewhere.x = 10;
+        elsewhere.width = 10;
+        elsewhere.height = 2;
+        check(!undek::findColor(screen, 0xFF0000, 0, elsewhere).has_value(),
+              "a region that misses finds nothing");
+
+        // A capture that starts left of the primary monitor still has to report
+        // a coordinate a click can use.
+        undek::ImageFrame shifted = makeFrame(5, 5, 0x000000);
+        shifted.origin_x = -1920;
+        shifted.origin_y = -100;
+        shifted.pixels[static_cast<size_t>(2) * 5 + 1] = 0x00FF00;
+        const auto shifted_hit = undek::findColor(shifted, 0x00FF00);
+        check(shifted_hit && shifted_hit->x == -1919 && shifted_hit->y == -98,
+              "a colour hit is in desktop coordinates");
+
+        int rows = 0;
+        undek::findColor(screen, 0x123456, 0, {}, [&] { ++rows; });
+        check(rows == 10, "the colour scan checks in once per row, so it can be stopped");
+    }
 
     if (g_failures) {
         std::cerr << g_failures << " failure(s)\n";

@@ -1442,6 +1442,98 @@ int main() {
               "delay summary is readable");
     }
 
+    // Colour searches
+    {
+        undek::ImageFrame screen;
+        screen.width = 40;
+        screen.height = 30;
+        screen.pixels.assign(1200, 0x223344);
+        screen.pixels[static_cast<size_t>(4) * 40 + 5] = 0xFF0000;
+        screen.pixels[static_cast<size_t>(20) * 40 + 25] = 0xFF0000;
+
+        auto grab = [&](const undek::SearchArea&, undek::ImageFrame& out, std::string& err) {
+            out = screen;
+            err.clear();
+            return true;
+        };
+
+        auto runColour = [&](const std::string& src, std::string* error = nullptr) {
+            std::vector<std::string> logs;
+            try {
+                undek::script::Lexer lexer(src);
+                undek::script::Parser parser(lexer.tokenize());
+                const auto program = parser.parse();
+                undek::HumanizationProfile profile = undek::HumanizationProfile::defaults();
+                profile.log_to_file = false;
+                NullBackend backend;
+                undek::script::Vm vm(program, profile, backend, true,
+                                     [&](const std::string& m) { logs.push_back(m); });
+                vm.setScreenGrabber(grab);
+                vm.run();
+            } catch (const std::exception& ex) {
+                if (error) *error = ex.what();
+            }
+            return logs;
+        };
+
+        {
+            const auto logs = runColour("var p = FindColor(0xFF0000)");
+            check(count(logs, "[var] p = (5, 4) from colour 0xff0000") == 1,
+                  "FindColor takes the first match in reading order");
+        }
+
+        {
+            const auto logs = runColour("var p = FindColorSpiral(0xFF0000, from=Point(20, 18))");
+            check(count(logs, "[var] p = (25, 20)") == 1,
+                  "FindColorSpiral takes the match nearest its centre");
+        }
+
+        {
+            const auto logs =
+                runColour("if ColorExists(0xFF0000) { Log(\"red\") } else { Log(\"not red\") }");
+            check(count(logs, "[log] red") == 1, "ColorExists finds a colour anywhere on screen");
+        }
+
+        {
+            const auto logs =
+                runColour("if ColorExists(0x00FF00) { Log(\"green\") } else { Log(\"no green\") }");
+            check(count(logs, "[log] no green") == 1, "a colour that isn't there is false");
+        }
+
+        {
+            const auto logs = runColour("if ColorExists(0xFF0000, region=Rect(0, 0, 10, 10)) "
+                                        "{ Log(\"inside\") }");
+            check(count(logs, "[log] inside") == 1, "ColorExists takes a region");
+        }
+
+        {
+            const auto logs = runColour("if ColorExists(0xFF0000, region=Rect(30, 0, 10, 5)) "
+                                        "{ Log(\"inside\") } else { Log(\"outside\") }");
+            check(count(logs, "[log] outside") == 1, "a region that misses is false");
+        }
+
+        {
+            std::string error;
+            runColour("var p = FindColor(0x00FF00)", &error);
+            check(error.find("FindColor: not on screen") != std::string::npos,
+                  "a colour that isn't there stops the run and says so");
+        }
+
+        {
+            std::string error;
+            runColour("var p = FindColorSpiral(0xFF0000)", &error);
+            check(error.find("needs from=") != std::string::npos,
+                  "the spiral refuses to guess its centre");
+        }
+
+        {
+            std::string error;
+            runColour("var p = FindColor(0xFF0000, radious=2)", &error);
+            check(error.find("unknown FindColor argument") != std::string::npos,
+                  "a typo in a colour argument is reported");
+        }
+    }
+
     // ImageExists conditions
     {
         undek::ImageFrame screen;
@@ -1462,7 +1554,7 @@ int main() {
         std::string werr;
         check(undek::saveBmp(tpl, patch, werr), "image template saves: " + werr);
 
-        auto grab = [&](undek::ImageFrame& out, std::string& err) {
+        auto grab = [&](const undek::SearchArea&, undek::ImageFrame& out, std::string& err) {
             out = screen;
             err.clear();
             return true;
@@ -1487,6 +1579,26 @@ int main() {
             return logs;
         };
 
+        // One script against one screen, with the input backend optional so the
+        // moves a FindImage lands on can be checked.
+        auto runOn = [&](const std::function<bool(const undek::SearchArea&, undek::ImageFrame&,
+                                                  std::string&)>& onscreen,
+                         const std::string& src, NullBackend* moved = nullptr) {
+            std::vector<std::string> logs;
+            undek::script::Lexer lexer(src);
+            undek::script::Parser parser(lexer.tokenize());
+            const auto program = parser.parse();
+            undek::HumanizationProfile profile = undek::HumanizationProfile::defaults();
+            profile.log_to_file = false;
+            NullBackend quiet;
+            NullBackend& backend = moved ? *moved : quiet;
+            undek::script::Vm vm(program, profile, backend, moved == nullptr,
+                                 [&](const std::string& m) { logs.push_back(m); });
+            vm.setScreenGrabber(onscreen);
+            vm.run();
+            return logs;
+        };
+
         {
             const auto logs = runWithGrab("if ImageExists(\"test_ui_patch.bmp\") { Log(\"saw ui\") "
                                           "} else { Log(\"no ui\") }");
@@ -1504,7 +1616,8 @@ int main() {
             // One patch pixel six off in green: rejected at tolerance 4, taken at 8
             undek::ImageFrame strict_frame = screen;
             strict_frame.pixels[static_cast<size_t>(8) * 40 + 11] = 0xFF8E03;
-            auto strictGrab = [&](undek::ImageFrame& out, std::string& err) {
+            auto strictGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                  std::string& err) {
                 out = strict_frame;
                 err.clear();
                 return true;
@@ -1534,7 +1647,8 @@ int main() {
         {
             // Looking at the screen twice in a row shouldn't capture it twice
             int grabs = 0;
-            auto counting = [&](undek::ImageFrame& out, std::string& err) {
+            auto counting = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                std::string& err) {
                 ++grabs;
                 out = screen;
                 err.clear();
@@ -1570,6 +1684,14 @@ int main() {
             check(in_loop < 50, "a tight loop can't capture once per iteration (took " +
                                     std::to_string(in_loop) + ")");
             check(in_loop >= 1, "and it still captures something");
+
+            // Two checks of different regions are two different captures, even
+            // when they follow each other inside the reuse window.
+            const int swapped =
+                runCounting("if ImageExists(\"test_ui_patch.bmp\", region=Rect(0, 0, 40, 30)) { }\n"
+                            "if ImageExists(\"test_ui_patch.bmp\", region=Rect(0, 0, 10, 10)) { }");
+            check(swapped == 2,
+                  "a changed region gets its own capture (took " + std::to_string(swapped) + ")");
         }
 
         {
@@ -1626,7 +1748,8 @@ int main() {
             undek::ImageFrame shifted = screen;
             shifted.origin_x = -1920;
             shifted.origin_y = 0;
-            auto shiftedGrab = [&](undek::ImageFrame& out, std::string& err) {
+            auto shiftedGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                   std::string& err) {
                 out = shifted;
                 err.clear();
                 return true;
@@ -1678,18 +1801,171 @@ int main() {
             check(count(logs, "[log] tick") == 2, "the same template can be checked repeatedly");
         }
 
+        {
+            // A picture asked for at another scale. The template has a corner
+            // and a far pixel of its own so a bigger copy of it can't be matched
+            // by a plain window into its middle.
+            undek::ImageFrame pattern;
+            pattern.width = 4;
+            pattern.height = 3;
+            pattern.pixels.assign(12, 0x00AAFF);
+            pattern.pixels[0] = 0xFF0000;
+            pattern.pixels[11] = 0x00FF00;
+            std::string perr;
+            check(undek::saveBmp("test_ui_scaled.bmp", pattern, perr),
+                  "the scaled template saves: " + perr);
+
+            undek::ImageFrame doubled = screen;
+            // The original size is taken off the screen, and the same picture
+            // goes back on at twice the size.
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 4; ++x)
+                    doubled.pixels[static_cast<size_t>(8 + y) * 40 + (11 + x)] = 0x223344;
+            for (int y = 0; y < 6; ++y)
+                for (int x = 0; x < 8; ++x)
+                    doubled.pixels[static_cast<size_t>(20 + y) * 40 + (24 + x)] =
+                        pattern.at(x / 2, y / 2);
+            auto doubledGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                   std::string& err) {
+                out = doubled;
+                err.clear();
+                return true;
+            };
+
+            const auto plain =
+                runOn(doubledGrab, "if ImageExists(\"test_ui_scaled.bmp\") { Log(\"yes\") }");
+            check(count(plain, "[log] yes") == 0, "the doubled picture isn't found at 100%");
+
+            const auto scaled = runOn(
+                doubledGrab, "if ImageExists(\"test_ui_scaled.bmp\", scale=200) { Log(\"yes\") }");
+            check(count(scaled, "[log] yes") == 1, "scale=200 finds the doubled picture");
+
+            NullBackend moved;
+            runOn(doubledGrab, "var p = FindImage(\"test_ui_scaled.bmp\", scale=200)\nMoveTo(p)",
+                  &moved);
+            std::remove("test_ui_scaled.bmp");
+            check(moved.moves.size() == 1 && moved.moves[0] == "28,23",
+                  "a scaled match points at the middle of the picture it found (got " +
+                      (moved.moves.empty() ? std::string("nothing") : moved.moves[0]) + ")");
+        }
+
+        {
+            // The second copy of a picture, which is how a list is walked.
+            undek::ImageFrame twice = screen;
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 4; ++x)
+                    twice.pixels[static_cast<size_t>(20 + y) * 40 + (5 + x)] = 0xFF8800;
+            auto twiceGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                 std::string& err) {
+                out = twice;
+                err.clear();
+                return true;
+            };
+
+            NullBackend moved;
+            runOn(twiceGrab, "var p = FindImage(\"test_ui_patch.bmp\", index=2)\nMoveTo(p)",
+                  &moved);
+            check(moved.moves.size() == 1 && moved.moves[0] == "7,21",
+                  "index=2 lands on the second copy (got " +
+                      (moved.moves.empty() ? std::string("nothing") : moved.moves[0]) + ")");
+
+            std::string err;
+            try {
+                runOn(twiceGrab, "var p = FindImage(\"test_ui_patch.bmp\", index=3)");
+            } catch (const std::exception& ex) {
+                err = ex.what();
+            }
+            check(err.find("only 2 matches") != std::string::npos,
+                  "asking for a copy that isn't there says how many there were: " + err);
+        }
+
+        {
+            // The ignore colour turns the pixels it covers into holes.
+            undek::ImageFrame holed_patch;
+            holed_patch.width = 3;
+            holed_patch.height = 3;
+            holed_patch.pixels.assign(9, 0x33DD44);
+            holed_patch.pixels[4] = 0xFF00FF;
+            std::string werr2;
+            check(undek::saveBmp("test_ui_holes.bmp", holed_patch, werr2),
+                  "the holed template saves: " + werr2);
+
+            undek::ImageFrame holed = screen;
+            for (int y = 0; y < 3; ++y) {
+                for (int x = 0; x < 3; ++x) {
+                    holed.pixels[static_cast<size_t>(20 + y) * 40 + (12 + x)] =
+                        (x == 1 && y == 1) ? 0x998877 : holed_patch.at(x, y);
+                }
+            }
+            auto holedGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                 std::string& err) {
+                out = holed;
+                err.clear();
+                return true;
+            };
+
+            const auto exact =
+                runOn(holedGrab, "if ImageExists(\"test_ui_holes.bmp\") { Log(\"yes\") }");
+            check(count(exact, "[log] yes") == 0, "the hole stops an exact match");
+
+            const auto ignored =
+                runOn(holedGrab,
+                      "if ImageExists(\"test_ui_holes.bmp\", ignore=0xFF00FF) { Log(\"yes\") }");
+            check(count(ignored, "[log] yes") == 1, "ignore= makes the hole a don't care");
+            std::remove("test_ui_holes.bmp");
+        }
+
+        {
+            // A miss says what the closest spot needed, so a tolerance isn't
+            // guessed at.
+            undek::ImageFrame faded = screen;
+            for (int y = 0; y < 3; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    const uint32_t c = screen.pixels[static_cast<size_t>(8 + y) * 40 + (11 + x)];
+                    const auto down = [](int channel) {
+                        return (std::max)(0, channel - 10);
+                    };
+                    faded.pixels[static_cast<size_t>(8 + y) * 40 + (11 + x)] =
+                        (static_cast<uint32_t>(down(static_cast<int>((c >> 16) & 0xFF))) << 16) |
+                        (static_cast<uint32_t>(down(static_cast<int>((c >> 8) & 0xFF))) << 8) |
+                        static_cast<uint32_t>(down(static_cast<int>(c & 0xFF)));
+                }
+            }
+            auto fadedGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                 std::string& err) {
+                out = faded;
+                err.clear();
+                return true;
+            };
+
+            const auto logs = runOn(
+                fadedGrab, "if ImageExists(\"test_ui_patch.bmp\", tolerance=4) { Log(\"yes\") }");
+            check(count(logs, "[log] yes") == 0, "a faded picture isn't a match at tolerance 4");
+            check(count(logs, "needs tolerance 10") == 1,
+                  "the log says what tolerance the closest spot needed");
+        }
+
         std::remove(tpl.c_str());
 
         {
-            bool threw = false;
-            try {
-                undek::script::Lexer lexer("if ImageExists(\"a.bmp\", tolerance=300) { }");
-                undek::script::Parser parser(lexer.tokenize());
-                parser.parse();
-            } catch (const std::exception&) {
-                threw = true;
-            }
-            check(threw, "an out-of-range image tolerance is a parse error");
+            const auto rejects = [](const std::string& src) {
+                try {
+                    undek::script::Lexer lexer(src);
+                    undek::script::Parser parser(lexer.tokenize());
+                    parser.parse();
+                } catch (const std::exception&) {
+                    return true;
+                }
+                return false;
+            };
+            check(rejects("if ImageExists(\"a.bmp\", tolerance=300) { }"),
+                  "an out-of-range image tolerance is a parse error");
+            check(rejects("if ImageExists(\"a.bmp\", scale=10) { }"),
+                  "a scale below 25 is a parse error");
+            check(rejects("if ImageExists(\"a.bmp\", ignore=0x1000000) { }"),
+                  "an ignore colour past 24 bits is a parse error");
+            check(rejects("var p = FindImage(\"a.bmp\", index=0)"),
+                  "an index below 1 is a parse error");
         }
     }
 
@@ -3178,6 +3454,8 @@ int main() {
         settings.start_minimized = true;
         settings.minimize_to_tray = false;
         settings.show_hotkey = "Ctrl+F5";
+        settings.grab_hotkey = "Ctrl+Alt+G";
+        settings.grab_format = "png";
         settings.toggle_sound = false;
         settings.toggle_sound_volume = 42.0;
         check(settings.save(path), "settings save");
@@ -3187,6 +3465,8 @@ int main() {
         check(loaded.start_minimized && !loaded.minimize_to_tray,
               "switches come back as they went in");
         check(loaded.show_hotkey == "Ctrl+F5", "the hotkey text comes back unchanged");
+        check(loaded.grab_hotkey == "Ctrl+Alt+G", "the grab hotkey comes back");
+        check(loaded.grab_format == "png", "the grab format comes back");
         check(!loaded.toggle_sound && loaded.toggle_sound_volume == 42.0,
               "the sound settings come back");
         check(loaded.stealth_hotkey == "Ctrl+Shift+X",
@@ -3209,6 +3489,12 @@ int main() {
         undek::AppSettings blank;
         check(blank.load(path) && blank.show_hotkey == "Ctrl+Shift+H",
               "a blank hotkey keeps its default");
+        check(blank.grab_hotkey == "Ctrl+Shift+G", "the grab hotkey has a default too");
+
+        writeSettings("{\"grab_format\": \"gif\"}");
+        undek::AppSettings odd_format;
+        check(odd_format.load(path) && odd_format.grab_format == "bmp",
+              "a format the grab can't write keeps the default");
 
         writeSettings("not json at all");
         undek::AppSettings untouched;
@@ -3545,9 +3831,18 @@ int main() {
         pixel.tolerance = 12;
         pixel.body = {move};
 
-        const std::vector<BuilderStep> steps = {wait,   move,    click,      press,
-                                                hold,   release, buttonDown, buttonUp,
-                                                scroll, loop,    window,     pixel};
+        BuilderStep picture;
+        picture.action = BuilderAction::IfPicture;
+        picture.image_path = "button.bmp";
+        picture.image_tolerance = 12;
+        picture.image_scale = 125;
+        picture.image_ignore_set = true;
+        picture.image_ignore = 0xFF00FFu;
+        picture.body = {click};
+
+        const std::vector<BuilderStep> steps = {wait,    move,       click,    press,  hold,
+                                                release, buttonDown, buttonUp, scroll, loop,
+                                                window,  pixel,      picture};
 
         const std::string script = undek::editor::formatBuilderScript(steps);
         std::string err;
@@ -3573,6 +3868,9 @@ int main() {
         has("if PixelAt(5, 6) == 0x00FF00 tolerance 12 {\n  MoveTo(Point(10, -20), "
             "humanize=true)\n}",
             "an if-pixel writes its colour and tolerance");
+        has("if ImageExists(\"button.bmp\", tolerance=12, scale=125, ignore=0xFF00FF) {\n"
+            "  Click(Point(30, 40), humanize=true)\n}",
+            "an if-picture writes every argument ImageExists takes");
 
         // Steps that can't be written are skipped rather than left half-done
         BuilderStep keyless;
@@ -3628,6 +3926,13 @@ int main() {
               "wrapped steps are unticked");
         check(!undek::editor::wrapSelected(selected, BuilderAction::Loop),
               "nothing ticked means no block");
+
+        std::vector<BuilderStep> for_picture = {click, press};
+        for_picture[1].selected = true;
+        check(undek::editor::wrapSelectedAnywhereWith(for_picture, picture) == 1 &&
+                  for_picture.size() == 2 && for_picture[1].action == BuilderAction::IfPicture &&
+                  for_picture[1].body.size() == 1 && !for_picture[1].body[0].selected,
+              "a picture block takes the ticked steps and keeps the others");
 
         std::vector<BuilderStep> deep = {loop, press};
         deep[0].body[0].selected = true;

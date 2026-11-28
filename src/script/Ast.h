@@ -71,6 +71,18 @@ struct VarAssignStmt : Stmt {
     std::string image_path;
     int image_tolerance = 0;
     SearchArea image_region;
+    int image_scale = 100;
+    bool image_ignore_set = false;
+    unsigned int image_ignore = 0;
+    int image_index = 1;
+    // var p = FindColor(0xRRGGBB) or FindColorSpiral(..., from=Point(...)).
+    bool is_color = false;
+    bool color_spiral = false;
+    unsigned int color_value = 0;
+    int color_tolerance = 0;
+    SearchArea color_region;
+    Vec2 color_from;
+    std::unique_ptr<PointExpr> color_from_expr;
     std::unique_ptr<Expr> value;
     VarAssignStmt() { kind = StmtKind::VarAssign; }
 };
@@ -155,7 +167,7 @@ struct LoopStmt : Stmt {
 };
 
 struct Condition {
-    enum class Type { PixelAt, WindowTitle, Image };
+    enum class Type { PixelAt, WindowTitle, Image, Color };
     Type type = Type::PixelAt;
     int pixel_x = 0;
     int pixel_y = 0;
@@ -165,6 +177,9 @@ struct Condition {
     std::string text;
     std::string image_path;
     SearchArea region;
+    int image_scale = 100;
+    bool image_ignore_set = false;
+    unsigned int image_ignore = 0;
     bool negate = false;
 };
 

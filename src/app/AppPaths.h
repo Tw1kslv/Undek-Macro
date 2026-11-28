@@ -14,6 +14,8 @@ public:
     static std::string examplesDir();
     static std::string bindingsFile();
     static std::string profilesDir();
+    // Optional: absent until someone drops a plugin in it.
+    static std::string pluginsDir();
 };
 
 } // namespace undek

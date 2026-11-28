@@ -31,6 +31,12 @@ std::string describeCond(const Condition& c) {
     if (c.type == Condition::Type::Image) {
         s += "ImageExists(\"" + c.image_path + "\"";
         if (c.tolerance > 0) s += ", tolerance=" + std::to_string(c.tolerance);
+        if (c.image_scale != 100) s += ", scale=" + std::to_string(c.image_scale);
+        if (c.image_ignore_set) {
+            std::ostringstream hex;
+            hex << "0x" << std::hex << c.image_ignore;
+            s += ", ignore=" + hex.str();
+        }
         s += ")";
         return s;
     }
@@ -53,6 +59,14 @@ std::string describeStmt(const Stmt& s) {
                    fmtNum(static_cast<const ProfileStmt&>(s).default_sigma);
         case StmtKind::VarAssign: {
             const auto& v = static_cast<const VarAssignStmt&>(s);
+            if (v.is_image) {
+                std::string out = "var " + v.name + " = FindImage(\"" + v.image_path + "\"";
+                if (v.image_tolerance > 0)
+                    out += ", tolerance=" + std::to_string(v.image_tolerance);
+                if (v.image_scale != 100) out += ", scale=" + std::to_string(v.image_scale);
+                if (v.image_index != 1) out += ", index=" + std::to_string(v.image_index);
+                return out + ")";
+            }
             return "var " + v.name + " = " + fmtPoint(v.point);
         }
         case StmtKind::Loop:

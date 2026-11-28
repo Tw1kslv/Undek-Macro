@@ -43,6 +43,9 @@ static ID3D11DeviceContext* g_pd3dDeviceContext = nullptr;
 static IDXGISwapChain* g_pSwapChain = nullptr;
 static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 static HWND g_hwnd = nullptr;
+// The one app instance, so the window procedure can ask about unsaved work
+// before the window goes away.
+static undek::editor::UndekApp* g_app = nullptr;
 
 void CreateRenderTarget() {
     ID3D11Texture2D* pBackBuffer = nullptr;
@@ -99,6 +102,7 @@ constexpr int kShowHotkeyId = 9000;
 constexpr int kStealthHotkeyId = 9001;
 constexpr int kPickerHotkeyId = 9002;
 constexpr int kPauseHotkeyId = 9003;
+constexpr int kGrabHotkeyId = 9004;
 
 undek::editor::TrayIcon g_tray;
 bool g_stealth_hidden = false;
@@ -108,10 +112,12 @@ bool g_show_hk_registered = false;
 bool g_stealth_hk_registered = false;
 bool g_picker_hk_registered = false;
 bool g_pause_hk_registered = false;
+bool g_grab_hk_registered = false;
 bool g_show_was_down = false;
 bool g_stealth_was_down = false;
 bool g_picker_was_down = false;
 bool g_pause_was_down = false;
+bool g_grab_was_down = false;
 
 bool windowShown() {
     return IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd);
@@ -175,10 +181,12 @@ void registerAppHotkeys() {
     UnregisterHotKey(g_hwnd, kStealthHotkeyId);
     UnregisterHotKey(g_hwnd, kPickerHotkeyId);
     UnregisterHotKey(g_hwnd, kPauseHotkeyId);
+    UnregisterHotKey(g_hwnd, kGrabHotkeyId);
     g_show_hk_registered = false;
     g_stealth_hk_registered = false;
     g_picker_hk_registered = false;
     g_pause_hk_registered = false;
+    g_grab_hk_registered = false;
 
     const auto& s = undek::AppSettings::get();
     const auto hk_show = undek::bindings::parseHotkey(s.show_hotkey);
@@ -207,6 +215,13 @@ void registerAppHotkeys() {
         g_pause_hk_registered =
             RegisterHotKey(g_hwnd, kPauseHotkeyId, hk_pause.modifiers | MOD_NOREPEAT,
                            hk_pause.virtual_key) == TRUE;
+    }
+
+    const auto hk_grab = undek::bindings::parseHotkey(s.grab_hotkey);
+    if (hk_grab.valid && !undek::bindings::isMouseKey(hk_grab.virtual_key)) {
+        g_grab_hk_registered =
+            RegisterHotKey(g_hwnd, kGrabHotkeyId, hk_grab.modifiers | MOD_NOREPEAT,
+                           hk_grab.virtual_key) == TRUE;
     }
 }
 
@@ -268,6 +283,17 @@ void pollFallbackAppHotkeys(undek::editor::UndekApp& app) {
             g_pause_was_down = false;
         }
     }
+
+    if (!g_grab_hk_registered) {
+        const auto hk = undek::bindings::parseHotkey(s.grab_hotkey);
+        const bool down = isParsedHotkeyDown(hk);
+        if (down && !g_grab_was_down) {
+            g_grab_was_down = true;
+            app.startTemplateGrab();
+        } else if (!down) {
+            g_grab_was_down = false;
+        }
+    }
 }
 
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -291,6 +317,9 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 ShowWindow(hWnd, SW_HIDE);
                 return 0;
             }
+            // A close from the tray, the caption button or Alt+F4 all end up
+            // here, and an edited script would otherwise go with the window.
+            if (g_app && !g_app->confirmClose()) return 0;
             DestroyWindow(hWnd);
             return 0;
         case undek::editor::kTrayMessage:
@@ -305,7 +334,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         undek::cancel::request();
                         break;
                     case undek::editor::kTrayQuit:
-                        DestroyWindow(hWnd);
+                        if (!g_app || g_app->confirmClose()) DestroyWindow(hWnd);
                         break;
                     default:
                         break;
@@ -372,6 +401,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             UnregisterHotKey(hWnd, kStealthHotkeyId);
             UnregisterHotKey(hWnd, kPickerHotkeyId);
             UnregisterHotKey(hWnd, kPauseHotkeyId);
+            UnregisterHotKey(hWnd, kGrabHotkeyId);
             g_tray.destroy();
             PostQuitMessage(0);
             return 0;
@@ -508,6 +538,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     undek::editor::UndekApp app;
     app.setHostWindow(g_hwnd);
     app.showWelcome(first_run, UNDEK_VERSION);
+    g_app = &app;
 
     bool done = false;
     while (!done) {
@@ -529,6 +560,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
                 }
                 if (id == kPauseHotkeyId) {
                     app.togglePause();
+                    continue;
+                }
+                if (id == kGrabHotkeyId) {
+                    app.startTemplateGrab();
                     continue;
                 }
                 app.onHotkeyMessage(id);
@@ -563,6 +598,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     }
 
     app.shutdown();
+    g_app = nullptr;
 
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

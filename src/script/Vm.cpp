@@ -26,6 +26,16 @@ double finite(double value) {
     return value;
 }
 
+// The picture arguments a condition and a FindImage variable share. Kept in one
+// place so the two can't drift apart as more of them are added.
+MatchOptions imageOptions(int scale, bool ignore_set, unsigned int ignore) {
+    MatchOptions options;
+    options.scale_percent = scale;
+    options.ignore_set = ignore_set;
+    options.ignore_color = ignore;
+    return options;
+}
+
 } // namespace
 
 Vm::Vm(const Program& program, HumanizationProfile profile, IInputBackend& backend, bool dry_run,
@@ -34,7 +44,9 @@ Vm::Vm(const Program& program, HumanizationProfile profile, IInputBackend& backe
     rng_(profile, static_cast<uint32_t>(std::max(0, profile.random_seed))), paths_(profile, rng_),
     backend_(backend), scheduler_(backend, rng_, paths_), dry_run_(dry_run),
     log_ostream_(std::cout), log_cb_(log_cb), dbg_(dbg),
-    grab_([](ImageFrame& out, std::string& error) { return ScreenGrab::capture(out, error); }) {
+    grab_([](const SearchArea& area, ImageFrame& out, std::string& error) {
+        return ScreenGrab::capture(area, out, error);
+    }) {
     FileLog::setEnabled(profile_.log_to_file);
     // Humanized moves, clicks and holds send input through the scheduler, so it
     // needs to report failures too instead of just doing them quietly.
@@ -94,7 +106,7 @@ const ImageFrame* Vm::templateImage(const std::string& path, std::string& error)
     // different problems and the log should say which one it is.
     ImageFrame frame;
     std::string load_error;
-    if (!loadBmp(file, frame, load_error)) {
+    if (!loadImage(file, frame, load_error)) {
         missing_templates_.insert(key);
         error = "invalid image: " + path + " (" + load_error + ")";
         return nullptr;
@@ -103,22 +115,13 @@ const ImageFrame* Vm::templateImage(const std::string& path, std::string& error)
 }
 
 std::optional<ImageMatch> Vm::findOnScreen(const std::string& path, int tolerance,
-                                           const SearchArea& area, std::string& error,
-                                           bool first_match) {
+                                           const MatchOptions& options, const SearchArea& area,
+                                           std::string& error, bool first_match, int index,
+                                           SearchReport* report) {
     const ImageFrame* tpl = templateImage(path, error);
     if (!tpl) return std::nullopt;
 
-    // The frame is reused between checks; capturing a desktop used to allocate a
-    // new pixel buffer every time.
-    const auto now = std::chrono::steady_clock::now();
-    const bool stale =
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - frame_stamp_).count() >=
-        kCaptureReuseMs;
-    if (!frame_fresh_ || stale) {
-        if (!grab_(screen_frame_, error)) return std::nullopt;
-        frame_stamp_ = now;
-        frame_fresh_ = true;
-    }
+    if (!currentFrame(area, error)) return std::nullopt;
 
     // A stop request or the runtime limit has to break a big scan too.
     auto hit = findImage(
@@ -127,15 +130,63 @@ std::optional<ImageMatch> Vm::findOnScreen(const std::string& path, int toleranc
             cancel::throwIfRequested();
             checkDeadline();
         },
-        first_match, area);
+        first_match, area, index, options, report);
     if (!hit) {
-        error = "not on screen";
+        // "Not on screen" on its own leaves the user guessing between a picture
+        // that moved and a tolerance that is too tight, so say where the closest
+        // spot was and what it would have taken.
+        std::ostringstream oss;
+        oss << "not on screen";
+        if (report && report->matches > 0) {
+            oss << " (only " << report->matches << " match" << (report->matches == 1 ? "" : "es")
+                << ")";
+        } else if (report && report->has_closest) {
+            oss << " (closest was at (" << report->closest_x << ", " << report->closest_y
+                << ") and needs tolerance " << report->needed_tolerance << ")";
+        }
+        error = oss.str();
         return hit;
     }
     // The capture starts at the virtual desktop's top-left, so shift the match
     // into real desktop coordinates before anyone clicks on it.
     hit->x = screen_frame_.desktopX(hit->x);
     hit->y = screen_frame_.desktopY(hit->y);
+    return hit;
+}
+
+bool Vm::currentFrame(const SearchArea& area, std::string& error) {
+    // The frame is reused between checks; capturing a desktop used to allocate a
+    // new pixel buffer every time.
+    const auto now = std::chrono::steady_clock::now();
+    const bool stale =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - frame_stamp_).count() >=
+        kCaptureReuseMs;
+    if (!frame_fresh_ || stale || frame_area_ != area) {
+        if (!grab_(area, screen_frame_, error)) return false;
+        frame_stamp_ = now;
+        frame_fresh_ = true;
+        frame_area_ = area;
+    }
+    return true;
+}
+
+std::optional<ColorHit> Vm::findColorOnScreen(unsigned int color, int tolerance,
+                                              const SearchArea& area, bool spiral, const Vec2& from,
+                                              std::string& error) {
+    if (!currentFrame(area, error)) return std::nullopt;
+
+    auto checkpoint = [this] {
+        cancel::throwIfRequested();
+        checkDeadline();
+    };
+    std::optional<ColorHit> hit;
+    if (spiral) {
+        hit = findNearestColor(screen_frame_, color, static_cast<int>(std::lround(from.x)),
+                               static_cast<int>(std::lround(from.y)), tolerance, area, checkpoint);
+    } else {
+        hit = findColor(screen_frame_, color, tolerance, area, checkpoint);
+    }
+    if (!hit) error = "not on screen";
     return hit;
 }
 
@@ -275,14 +326,32 @@ bool Vm::evalCondition(const Condition& cond, bool quiet) {
         if (!quiet) log(oss.str());
     } else if (cond.type == Condition::Type::Image) {
         std::string error;
-        const auto found = findOnScreen(cond.image_path, cond.tolerance, cond.region, error, true);
+        SearchReport report;
+        const auto found =
+            findOnScreen(cond.image_path, cond.tolerance,
+                         imageOptions(cond.image_scale, cond.image_ignore_set, cond.image_ignore),
+                         cond.region, error, true, 1, &report);
         result = found.has_value();
         if (found) {
             oss << "[cond] ImageExists(\"" << cond.image_path << "\") found at (" << found->x
                 << ", " << found->y << ") score " << std::fixed << std::setprecision(3)
                 << found->score;
+            if (cond.image_scale != 100) oss << " (scale " << cond.image_scale << "%)";
         } else {
             oss << "[cond] ImageExists(\"" << cond.image_path << "\") -> false (" << error << ")";
+        }
+        if (!quiet) log(oss.str());
+    } else if (cond.type == Condition::Type::Color) {
+        std::string error;
+        const auto found =
+            findColorOnScreen(cond.expected_color, cond.tolerance, cond.region, false, {}, error);
+        result = found.has_value();
+        oss << "[cond] ColorExists(0x" << std::hex << cond.expected_color << std::dec << ")";
+        if (cond.tolerance > 0) oss << " tol " << cond.tolerance;
+        if (found) {
+            oss << " found at (" << found->x << ", " << found->y << ")";
+        } else {
+            oss << " -> false (" << error << ")";
         }
         if (!quiet) log(oss.str());
     } else if (cond.has_color_check) {
@@ -409,8 +478,11 @@ void Vm::execute(const Stmt& stmt) {
                 oss << "[var] " << v.name << " = " << num_vars_[v.name];
             } else if (v.is_image) {
                 std::string error;
+                SearchReport report;
                 const auto found =
-                    findOnScreen(v.image_path, v.image_tolerance, v.image_region, error);
+                    findOnScreen(v.image_path, v.image_tolerance,
+                                 imageOptions(v.image_scale, v.image_ignore_set, v.image_ignore),
+                                 v.image_region, error, false, v.image_index, &report);
                 if (!found) {
                     throw std::runtime_error("FindImage: " + error + " (" + v.image_path + ")");
                 }
@@ -420,6 +492,19 @@ void Vm::execute(const Stmt& stmt) {
                 oss << "[var] " << v.name << " = (" << p.x << ", " << p.y << ") from image \""
                     << v.image_path << "\" score " << std::fixed << std::setprecision(3)
                     << found->score;
+            } else if (v.is_color) {
+                const Vec2 from = v.color_from_expr ? evalPoint(*v.color_from_expr) : v.color_from;
+                std::string error;
+                const auto found = findColorOnScreen(v.color_value, v.color_tolerance,
+                                                     v.color_region, v.color_spiral, from, error);
+                if (!found) {
+                    throw std::runtime_error(
+                        std::string(v.color_spiral ? "FindColorSpiral: " : "FindColor: ") + error);
+                }
+                const Vec2 p{static_cast<double>(found->x), static_cast<double>(found->y)};
+                vars_[v.name] = p;
+                oss << "[var] " << v.name << " = (" << p.x << ", " << p.y << ") from colour 0x"
+                    << std::hex << v.color_value << std::dec;
             } else {
                 const Vec2 p = v.point_expr ? evalPoint(*v.point_expr) : v.point;
                 vars_[v.name] = p;

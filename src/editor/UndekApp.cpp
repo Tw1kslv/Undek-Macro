@@ -17,6 +17,8 @@
 #include "script/Lexer.h"
 #include "script/Parser.h"
 #include "script/Vm.h"
+#include "vision/Image.h"
+#include "vision/ScreenGrab.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -39,6 +41,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -47,6 +50,20 @@
 
 namespace undek::editor {
 namespace {
+
+#ifdef _WIN32
+// A dialog asks for a wide string, and the macro name in it can be anything the
+// file system took.
+std::wstring wideFromUtf8(const std::string& text) {
+    if (text.empty()) return {};
+    const int len = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (len <= 1) return {};
+    std::wstring wide(static_cast<size_t>(len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide.data(), len);
+    wide.pop_back();
+    return wide;
+}
+#endif
 
 enum class WindowGlyph { Minimize, Maximize, Close };
 
@@ -209,8 +226,10 @@ bool isKeywordWord(const std::string& w) {
 
 bool isCommandWord(const std::string& w) {
     static const std::unordered_set<std::string> cmds = {
-        "Click", "PressKey",   "KeyDown", "KeyUp",       "MouseDown", "MouseUp",
-        "Wait",  "RandomWait", "PixelAt", "WindowTitle", "Point",     "Log"};
+        "Click",       "PressKey",   "KeyDown",        "KeyUp",       "MouseDown",   "MouseUp",
+        "Wait",        "RandomWait", "PixelAt",        "WindowTitle", "Point",       "Log",
+        "MoveTo",      "Scroll",     "WaitUntil",      "Call",        "ImageExists", "FindImage",
+        "ColorExists", "FindColor",  "FindColorSpiral"};
     return cmds.count(w) > 0;
 }
 
@@ -303,6 +322,7 @@ UndekApp::UndekApp() :
     std::strncpy(stealth_hk_buf_, s.stealth_hotkey.c_str(), sizeof(stealth_hk_buf_) - 1);
     std::strncpy(picker_hk_buf_, s.picker_hotkey.c_str(), sizeof(picker_hk_buf_) - 1);
     std::strncpy(pause_hk_buf_, s.pause_hotkey.c_str(), sizeof(pause_hk_buf_) - 1);
+    std::strncpy(grab_hk_buf_, s.grab_hotkey.c_str(), sizeof(grab_hk_buf_) - 1);
 
     hotkeys_.setStatusCallback([this](const std::string& msg) { appendLog(msg, true); });
 
@@ -405,6 +425,9 @@ void UndekApp::pollDetectBind() {
     } else if (tgt == 6) {
         std::strncpy(pause_hk_buf_, key.c_str(), sizeof(pause_hk_buf_) - 1);
         setStatus("Detected pause hotkey: " + key);
+    } else if (tgt == 7) {
+        std::strncpy(grab_hk_buf_, key.c_str(), sizeof(grab_hk_buf_) - 1);
+        setStatus("Detected grab hotkey: " + key);
     } else if (tgt >= 100) {
         const int idx = tgt - 100;
         auto& cfg = hotkeys_.config();
@@ -450,6 +473,135 @@ void UndekApp::captureCursorAndPixel() {
     ImGui::SetClipboardText(snippet.str().c_str());
     appendLog("[PICKER] Point(" + std::to_string(x) + ", " + std::to_string(y) + ") color " +
                   hex.str() + " (added to script & clipboard)",
+              true);
+}
+
+void UndekApp::startTemplateGrab() {
+    // The hotkey can arrive while a grab is already running, and that starts over
+    // from a fresh copy of the desktop.
+    grab_stage_ = 0;
+    grab_overlay_.hide();
+    grab_frozen_ = ImageFrame();
+
+    std::string error;
+    if (!ScreenGrab::capture(grab_frozen_, error)) {
+        setStatus("Couldn't capture the screen: " + error);
+        return;
+    }
+    // Freezing puts the copy the picture is cut from on screen, so the box is
+    // sized over what is going to be saved rather than over a screen that can
+    // still move under it.
+    if (!grab_overlay_.freeze(grab_frozen_)) {
+        grab_frozen_ = ImageFrame();
+        setStatus("Couldn't freeze the screen, so the grab is not armed");
+        return;
+    }
+
+    grab_stage_ = 1;
+    // The click that armed the grab is on the button, so it can't be the press
+    // that starts the box. Treating it as still down makes the grab wait for a
+    // fresh press, however long the button is held.
+    grab_button_down_ = true;
+    prev_pick_time_ = std::chrono::steady_clock::now();
+    setStatus("Drag a box around the picture with the left button (Esc to cancel)");
+}
+
+std::string UndekApp::templateGrabName() const {
+    // Windows refuses a file name with a separator, a colon or a trailing dot,
+    // and a picture is referenced from a script by this name.
+    std::string name;
+    for (const char c : std::string(grab_name_buf_)) {
+        const bool plain =
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (plain)
+            name.push_back(c);
+        else if (c == ' ' || c == '-')
+            name.push_back('_');
+    }
+    if (name.empty()) name = "button";
+    return name;
+}
+
+std::string UndekApp::grabExtension() const {
+    const std::string& format = AppSettings::get().grab_format;
+    if (format == "png") return "png";
+    if (format == "jpg") return "jpg";
+    return "bmp";
+}
+
+void UndekApp::finishTemplateGrab() {
+    const Vec2 cur = backend_.cursorPosition();
+    const int left = (std::min)(static_cast<int>(grab_a_.x), static_cast<int>(cur.x));
+    const int top = (std::min)(static_cast<int>(grab_a_.y), static_cast<int>(cur.y));
+    const int right = (std::max)(static_cast<int>(grab_a_.x), static_cast<int>(cur.x));
+    const int bottom = (std::max)(static_cast<int>(grab_a_.y), static_cast<int>(cur.y));
+    grab_stage_ = 0;
+
+    // A press that never moved is a line, not a picture, and a one pixel
+    // template matches everything: stay armed for a real box instead of saving
+    // something useless.
+    if (right - left < 4 || bottom - top < 4) {
+        grab_stage_ = 1;
+        grab_overlay_.clearSelection();
+        setStatus("That was a click, not a box: drag one out (Esc to cancel)");
+        return;
+    }
+
+    // The picture is cut out of the frozen copy the box was drawn on, so it is
+    // the pixels that were under the frame: no second screen read can catch the
+    // frame, a tooltip or anything else that moved since the drag started.
+    ImageFrame shot;
+    std::string error;
+    if (!cropFrame(grab_frozen_, left - grab_frozen_.origin_x, top - grab_frozen_.origin_y,
+                   right - left, bottom - top, shot, error)) {
+        grab_stage_ = 1;
+        grab_overlay_.clearSelection();
+        setStatus("The box ran off the frozen screen: " + error);
+        return;
+    }
+
+    const std::filesystem::path folder =
+        script_path_.empty() ? std::filesystem::path(AppPaths::macrosDir())
+                             : std::filesystem::path(AppPaths::resolve(script_path_)).parent_path();
+    const std::string ext = grabExtension();
+    const std::string wanted = templateGrabName();
+    std::filesystem::path target = folder / (wanted + "." + ext);
+    std::error_code ec;
+    for (int n = 2; n < 1000 && std::filesystem::exists(target, ec); ++n) {
+        target = folder / (wanted + "_" + std::to_string(n) + "." + ext);
+    }
+    // The loop leaves the last name unchecked, so a folder that already holds
+    // every suffix would end on a picture that exists.
+    if (std::filesystem::exists(target, ec)) {
+        grab_overlay_.hide();
+        grab_frozen_ = ImageFrame();
+        setStatus("Too many pictures named " + wanted + " beside this macro");
+        return;
+    }
+
+    if (!saveImage(target.string(), shot, error)) {
+        grab_overlay_.hide();
+        grab_frozen_ = ImageFrame();
+        setStatus("Couldn't save " + target.filename().string() + ": " + error);
+        return;
+    }
+
+    // The grab is over, so the desktop comes back before the snippet is written.
+    grab_overlay_.hide();
+    grab_frozen_ = ImageFrame();
+
+    const std::string name = target.filename().string();
+    std::strncpy(builder_image_buf_, name.c_str(), sizeof(builder_image_buf_) - 1);
+    builder_image_buf_[sizeof(builder_image_buf_) - 1] = '\0';
+    std::ostringstream snippet;
+    snippet << "\n// Grabbed (" << shot.origin_x << ", " << shot.origin_y << ") " << shot.width
+            << "x" << shot.height << " -> " << name << "\n"
+            << "// if ImageExists(\"" << name << "\", tolerance=12) { Log(\"found\") }\n";
+    script_source_ += snippet.str();
+    dirty_ = true;
+    ImGui::SetClipboardText(snippet.str().c_str());
+    appendLog("[GRAB] Saved " + name + " (" + std::to_string(shot.width) + "x" +
+                  std::to_string(shot.height) + "), snippet added to the script",
               true);
 }
 
@@ -654,15 +806,25 @@ void UndekApp::dryRunPathPreview() {
     pv.overshoot_probability = pv_overshoot_;
     pv.steps_per_100px = pv_steps_;
 
-    const undek::Vec2 from = (prev_sx_ != 0.0f || prev_sy_ != 0.0f)
-                                 ? undek::Vec2{prev_sx_, prev_sy_}
-                                 : backend_.cursorPosition();
-    const undek::Vec2 to = (prev_tx_ > 0.0f || prev_ty_ > 0.0f)
-                               ? undek::Vec2{prev_tx_, prev_ty_}
-                               : undek::Vec2{from.x + 200, from.y + 120};
+    const undek::Vec2 from =
+        pv_drag_ != 0 ? preview_from_
+                      : ((prev_sx_ != 0.0f || prev_sy_ != 0.0f) ? undek::Vec2{prev_sx_, prev_sy_}
+                                                                : backend_.cursorPosition());
+    const undek::Vec2 to = pv_drag_ != 0 ? preview_to_
+                                         : ((prev_tx_ > 0.0f || prev_ty_ > 0.0f)
+                                                ? undek::Vec2{prev_tx_, prev_ty_}
+                                                : undek::Vec2{from.x + 200, from.y + 120});
+    preview_from_ = from;
+    preview_to_ = to;
+
+    // A handle that was pulled by hand wins over the curve strength until the
+    // plot is asked for a fresh random curve.
+    const undek::Vec2* fixed_c1 = pv_manual_ ? &preview_c1_ : nullptr;
+    const undek::Vec2* fixed_c2 = pv_manual_ ? &preview_c2_ : nullptr;
 
     paths_.setProfile(pv);
-    preview_steps_ = paths_.generatePath(from, to, &preview_c1_, &preview_c2_);
+    preview_steps_ =
+        paths_.generatePath(from, to, &preview_c1_, &preview_c2_, 0.0, fixed_c1, fixed_c2);
     show_preview_ = true;
     double total = 0.0;
     for (const auto& s : preview_steps_)
@@ -1044,6 +1206,41 @@ void UndekApp::pollHotkeys() {
             }
         }
     }
+
+    if (grab_stage_ > 0) {
+        const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+            grab_stage_ = 0;
+            grab_button_down_ = false;
+            grab_overlay_.hide();
+            grab_frozen_ = ImageFrame();
+            setStatus("Picture grab cancelled");
+        } else if (down && !grab_button_down_) {
+            // A press that starts after the last one is the corner the box grows
+            // from. The press that armed the grab counts as already held, so it
+            // can never start one.
+            grab_button_down_ = true;
+            grab_a_ = backend_.cursorPosition();
+            grab_stage_ = 2;
+            setStatus("Let go to take the picture (Esc to cancel)");
+            grab_overlay_.show(static_cast<int>(grab_a_.x), static_cast<int>(grab_a_.y),
+                               static_cast<int>(grab_a_.x), static_cast<int>(grab_a_.y),
+                               templateGrabName() + "." + grabExtension());
+        } else if (!down) {
+            // Letting go is what takes the shot, cut out of the frozen copy the
+            // box was dragged over.
+            if (grab_stage_ == 2) finishTemplateGrab();
+            grab_button_down_ = false;
+        } else if (grab_stage_ == 2) {
+            // The frame follows the pointer from the press to the release, so
+            // what is about to be taken is on screen with its name and its live
+            // size over the thing being framed.
+            const Vec2 live = backend_.cursorPosition();
+            grab_overlay_.show(static_cast<int>(grab_a_.x), static_cast<int>(grab_a_.y),
+                               static_cast<int>(live.x), static_cast<int>(live.y),
+                               templateGrabName() + "." + grabExtension());
+        }
+    }
 #endif
 }
 
@@ -1063,6 +1260,21 @@ void UndekApp::shutdown() {
 
 void UndekApp::setHostWindow(void* hwnd) {
     hwnd_ = hwnd;
+}
+
+bool UndekApp::confirmClose() {
+    if (!dirty_) return true;
+#ifdef _WIN32
+    const std::string what = script_path_.empty() ? std::string("the current macro") : script_path_;
+    const std::wstring text = wideFromUtf8("Save changes to " + what + " before closing?");
+    const int answer = MessageBoxW(static_cast<HWND>(hwnd_), text.c_str(), L"Undek Macro",
+                                   MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (answer == IDCANCEL) return false;
+    if (answer == IDYES) return saveCurrentScript();
+#endif
+    // Closing a window that was already gone, or a build with no dialog, still
+    // gets to close: the alternative is a window that can't be shut.
+    return true;
 }
 
 void UndekApp::renderMenuBar() {
@@ -1093,7 +1305,7 @@ void UndekApp::renderMenuBar() {
             ImGui::Separator();
             if (ImGui::MenuItem("Exit")) {
 #ifdef _WIN32
-                PostQuitMessage(0);
+                if (confirmClose()) PostQuitMessage(0);
 #endif
             }
             ImGui::EndMenu();
@@ -1101,6 +1313,9 @@ void UndekApp::renderMenuBar() {
         if (ImGui::BeginMenu("Edit")) {
             if (ImGui::MenuItem("Pick cursor & color", AppSettings::get().picker_hotkey.c_str())) {
                 captureCursorAndPixel();
+            }
+            if (ImGui::MenuItem("Grab a picture", AppSettings::get().grab_hotkey.c_str())) {
+                startTemplateGrab();
             }
             if (ImGui::MenuItem("Clear log")) clearLogs();
             ImGui::Separator();
@@ -1287,6 +1502,43 @@ void UndekApp::renderMacroList(float width, float height) {
     ImGui::SetItemTooltip("Picks the cursor position and pixel colour (%s)",
                           AppSettings::get().picker_hotkey.c_str());
 
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##grabname", "Picture name...", grab_name_buf_,
+                             sizeof(grab_name_buf_));
+
+    auto& grab_settings = AppSettings::get();
+    const char* grab_formats[] = {"BMP", "PNG", "JPG"};
+    int grab_format_idx =
+        grab_settings.grab_format == "png" ? 1 : (grab_settings.grab_format == "jpg" ? 2 : 0);
+    ImGui::SetNextItemWidth(62);
+    if (ImGui::Combo("##grabformat", &grab_format_idx, grab_formats, 3)) {
+        grab_settings.grab_format =
+            grab_format_idx == 1 ? "png" : (grab_format_idx == 2 ? "jpg" : "bmp");
+        grab_settings.save(AppPaths::resolve("settings.json"));
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("save as");
+
+    if (grab_stage_ == 0) {
+        if (ImGui::Button("Grab picture", ImVec2(-1, 0))) startTemplateGrab();
+        ImGui::SetItemTooltip(
+            "Drag a box on screen and let go: it becomes a .%s template, with a frame and "
+            "its name beside the pointer (%s)",
+            grabExtension().c_str(), grab_settings.grab_hotkey.c_str());
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.15f, 1.0f));
+        if (ImGui::Button(grab_stage_ == 1 ? "Drag over the picture (Esc)"
+                                           : "Let go to take it (Esc)",
+                          ImVec2(-1, 0))) {
+            grab_stage_ = 0;
+            grab_button_down_ = false;
+            grab_overlay_.hide();
+            grab_frozen_ = ImageFrame();
+            setStatus("Picture grab cancelled");
+        }
+        ImGui::PopStyleColor();
+    }
+
     if (sel_macro_ >= 0 && sel_macro_ < static_cast<int>(library_.entries().size())) {
         ImGui::Separator();
         const auto& sel = library_.entries()[sel_macro_];
@@ -1348,21 +1600,39 @@ void UndekApp::renderMacroList(float width, float height) {
         show_del_confirm_ = false;
     }
     // A window that sizes itself only knows its size once it has been drawn, so
-    // the centre has to be applied every frame until it settles there.
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
+    // the centre has to be applied every frame until it settles there. The width
+    // is held rather than fitted to the sentence: a fitted width grows with the
+    // macro name, and a dialog wider than the app is clamped against one edge
+    // instead of centred, which is what made it look off centre. The height is
+    // still the content's, so the panel never opens with a button below its edge.
+    // It all goes on only while the popup is up, because a closed BeginPopupModal
+    // draws nothing and ImGui would hand the waiting position and size to the next
+    // window that opens.
+    const ImGuiViewport* dialog_viewport = ImGui::GetMainViewport();
+    const float del_btn_w = ImGui::GetFontSize() * 5.0f;
+    if (ImGui::IsPopupOpen("Confirm Delete")) {
+        const float del_width =
+            (std::min)(ImGui::GetFontSize() * 22.0f, dialog_viewport->WorkSize.x - 80.0f);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(del_width, 0.0f),
+                                            ImVec2(del_width, std::numeric_limits<float>::max()));
+        ImGui::SetNextWindowPos(dialog_viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    }
     if (ImGui::BeginPopupModal("Confirm Delete", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (del_confirm_name_.empty())
-            ImGui::Text("Are you sure you wanna delete this macro? This cannot be undone.");
+            ImGui::TextWrapped("Are you sure you wanna delete this macro? This cannot be undone.");
         else
-            ImGui::Text("Are you sure you wanna delete \"%s\"? This cannot be undone.",
-                        del_confirm_name_.c_str());
-        if (ImGui::Button("Delete", ImVec2(80, 0))) {
+            ImGui::TextWrapped("Are you sure you wanna delete \"%s\"? This cannot be undone.",
+                               del_confirm_name_.c_str());
+        ImGui::Spacing();
+        const float row_w = del_btn_w * 2.0f + ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                             (ImGui::GetContentRegionAvail().x - row_w) * 0.5f);
+        if (ImGui::Button("Delete", ImVec2(del_btn_w, 0))) {
             deleteMacro();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(80, 0))) {
+        if (ImGui::Button("Cancel", ImVec2(del_btn_w, 0))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1372,6 +1642,8 @@ void UndekApp::renderMacroList(float width, float height) {
         ImGui::OpenPopup("Unsaved Changes");
         show_unsaved_ = false;
     }
+    if (ImGui::IsPopupOpen("Unsaved Changes"))
+        ImGui::SetNextWindowPos(dialog_viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Unsaved Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (pending_new_)
             ImGui::Text("Starting a new macro drops the changes to \"%s\".", script_path_.c_str());
@@ -1430,9 +1702,11 @@ void UndekApp::renderMacroList(float width, float height) {
             }
         }
 
-        // The gutter is a checkbox wide and the row is a frame high in both
-        // cases, so a macro without a binding sits on the same line as one with
-        // it instead of starting a few pixels left and a line shorter.
+        // The gutter is a checkbox wide and every row is a frame high, so a
+        // macro without a binding sits on the same line as one with it. The
+        // text line is raised to the frame in both cases, which centres the
+        // label beside the checkbox and keeps the selection highlight no
+        // taller than the checkbox rather than a box with the name at its top.
         if (has_bind) {
             bool en = bind_en;
             if (ImGui::Checkbox("##en", &en)) {
@@ -1445,13 +1719,13 @@ void UndekApp::renderMacroList(float width, float height) {
             ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0.0f));
             ImGui::SameLine();
         }
-        ImGui::AlignTextToFramePadding();
 
         ImVec4 col =
             selected ? ImVec4(0.72f, 0.58f, 1.0f, 1.0f) : ImVec4(0.93f, 0.94f, 0.97f, 1.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, col);
 
         std::string label = bound_key.empty() ? e.name : (e.name + "  [" + bound_key + "]");
+        ImGui::AlignTextToFramePadding();
         if (ImGui::Selectable(label.c_str(), selected)) {
             trySelectMacro(idx);
         }
@@ -1719,12 +1993,26 @@ void UndekApp::renderEditor(float width, float height) {
         grow(preview_c1_);
         grow(preview_c2_);
 
+        // A handle being dragged keeps the scale the plot had when it was
+        // grabbed. Following the handle would move the ground under the pointer
+        // and it would run away from it.
+        if (pv_drag_ != 0) {
+            min_x = pv_drag_min_x_;
+            max_x = pv_drag_max_x_;
+            min_y = pv_drag_min_y_;
+            max_y = pv_drag_max_y_;
+        }
+
         const double rw = (std::max)(1.0, max_x - min_x);
         const double rh = (std::max)(1.0, max_y - min_y);
         auto on_screen = [&](const Vec2& p) {
             const float nx = static_cast<float>((p.x - min_x) / rw);
             const float ny = static_cast<float>((p.y - min_y) / rh);
             return ImVec2{origin.x + nx * w, origin.y + ny * preview_h};
+        };
+        auto on_plot = [&](const ImVec2& p) {
+            return Vec2{min_x + (static_cast<double>(p.x - origin.x) / w) * rw,
+                        min_y + (static_cast<double>(p.y - origin.y) / preview_h) * rh};
         };
 
         double total_ms = 0.0;
@@ -1759,12 +2047,57 @@ void UndekApp::renderEditor(float width, float height) {
         draw->AddCircle(on_screen(preview_c1_), 3.5f, IM_COL32(230, 200, 110, 200));
         draw->AddCircle(on_screen(preview_c2_), 3.5f, IM_COL32(230, 200, 110, 200));
 
-        ImGui::Dummy(ImVec2(w, preview_h));
-        ImGui::TextDisabled("%zu steps, ~%.0f ms - warmer line = slower step",
-                            preview_steps_.size(), total_ms);
+        // The plot is one invisible button so the two handles can be pulled
+        // about with the mouse. The curve above is the one drawn last frame, so
+        // what follows a drag is the curve the drag asked for.
+        ImGui::InvisibleButton("##pv_plot", ImVec2(w, preview_h));
+        const bool plot_hot = ImGui::IsItemHovered();
+        const bool plot_ok = w > 1.0f && preview_h > 1.0f;
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        auto on_handle = [&](const Vec2& handle) {
+            const ImVec2 hp = on_screen(handle);
+            const float dx = mouse.x - hp.x;
+            const float dy = mouse.y - hp.y;
+            return dx * dx + dy * dy <= 49.0f; // a seven pixel reach
+        };
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) pv_drag_ = 0;
+        if (plot_ok && pv_drag_ == 0 && plot_hot && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (on_handle(preview_c1_))
+                pv_drag_ = 1;
+            else if (on_handle(preview_c2_))
+                pv_drag_ = 2;
+            if (pv_drag_ != 0) {
+                // The grab keeps the offset it started with, so the handle sits
+                // under the pointer instead of jumping onto it.
+                const Vec2 under = on_plot(mouse);
+                const Vec2& handle = pv_drag_ == 1 ? preview_c1_ : preview_c2_;
+                pv_drag_off_ = Vec2{handle.x - under.x, handle.y - under.y};
+                pv_drag_min_x_ = min_x;
+                pv_drag_max_x_ = max_x;
+                pv_drag_min_y_ = min_y;
+                pv_drag_max_y_ = max_y;
+            }
+        }
+        if (plot_ok && pv_drag_ != 0) {
+            const Vec2 under = on_plot(mouse);
+            const Vec2 pulled{under.x + pv_drag_off_.x, under.y + pv_drag_off_.y};
+            if (pv_drag_ == 1)
+                preview_c1_ = pulled;
+            else
+                preview_c2_ = pulled;
+            pv_manual_ = true;
+            dryRunPathPreview();
+        }
+        ImGui::TextDisabled(
+            "%zu steps, ~%.0f ms - warmer line = slower step, drag a handle to shape the curve",
+            preview_steps_.size(), total_ms);
 
         ImGui::SetNextItemWidth(110);
-        ImGui::SliderFloat("curve##pv", &pv_curve_, 0.0f, 0.8f, "%.2f");
+        if (ImGui::SliderFloat("curve##pv", &pv_curve_, 0.0f, 0.8f, "%.2f")) {
+            // The slider is the way back from a hand pulled handle.
+            pv_manual_ = false;
+            pv_drag_ = 0;
+        }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(110);
         ImGui::SliderFloat("wobble##pv", &pv_wobble_, 0.0f, 4.0f, "%.1f");
@@ -1775,34 +2108,50 @@ void UndekApp::renderEditor(float width, float height) {
         ImGui::SetNextItemWidth(110);
         ImGui::SliderInt("steps##pv", &pv_steps_, 4, 120, "%d");
         ImGui::SameLine();
-        if (ImGui::SmallButton("Regen")) dryRunPathPreview();
+        if (ImGui::SmallButton("Regen")) {
+            pv_manual_ = false;
+            pv_drag_ = 0;
+            dryRunPathPreview();
+        }
 
         ImGui::SetNextItemWidth(140);
-        ImGui::InputFloat2("start##pv", &prev_sx_, "%.0f");
+        if (ImGui::InputFloat2("start##pv", &prev_sx_, "%.0f")) {
+            pv_manual_ = false;
+            pv_drag_ = 0;
+        }
         ImGui::SameLine();
         if (prev_pick_start_) {
             if (ImGui::SmallButton("Picking start...")) prev_pick_start_ = false;
         } else if (ImGui::SmallButton("Pick start")) {
             prev_pick_start_ = true;
             prev_pick_armed_ = false;
+            pv_manual_ = false;
+            pv_drag_ = 0;
             prev_pick_time_ = std::chrono::steady_clock::now();
             setStatus("Click anywhere to set the start point (Esc to cancel)");
         }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(140);
-        ImGui::InputFloat2("target##pv", &prev_tx_, "%.0f");
+        if (ImGui::InputFloat2("target##pv", &prev_tx_, "%.0f")) {
+            pv_manual_ = false;
+            pv_drag_ = 0;
+        }
         ImGui::SameLine();
         if (prev_pick_armed_) {
             if (ImGui::SmallButton("Picking target...")) prev_pick_armed_ = false;
         } else if (ImGui::SmallButton("Pick target")) {
             prev_pick_armed_ = true;
             prev_pick_start_ = false;
+            pv_manual_ = false;
+            pv_drag_ = 0;
             prev_pick_time_ = std::chrono::steady_clock::now();
             setStatus("Click anywhere to set the target (Esc to cancel)");
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Use profile")) {
             pv_init_ = false;
+            pv_manual_ = false;
+            pv_drag_ = 0;
             dryRunPathPreview();
         }
         ImGui::SameLine();
@@ -1813,6 +2162,8 @@ void UndekApp::renderEditor(float width, float height) {
             prev_ty_ = 0.0f;
             prev_pick_armed_ = false;
             prev_pick_start_ = false;
+            pv_manual_ = false;
+            pv_drag_ = 0;
             dryRunPathPreview();
         }
     }
@@ -2179,6 +2530,15 @@ void UndekApp::renderSettingsWindow() {
         }
 
         ImGui::SetNextItemWidth(150);
+        ImGui::InputText("Grab picture hotkey", grab_hk_buf_, sizeof(grab_hk_buf_));
+        ImGui::SameLine();
+        if (detect_target_ == 7) {
+            if (ImGui::Button("Press...##d7")) detect_target_ = 0;
+        } else {
+            if (ImGui::Button("Detect##d7")) startDetect(7);
+        }
+
+        ImGui::SetNextItemWidth(150);
         ImGui::InputText("Pause/resume hotkey", pause_hk_buf_, sizeof(pause_hk_buf_));
         ImGui::SameLine();
         if (detect_target_ == 6) {
@@ -2191,6 +2551,7 @@ void UndekApp::renderSettingsWindow() {
             s.show_hotkey = show_hk_buf_;
             s.stealth_hotkey = stealth_hk_buf_;
             s.picker_hotkey = picker_hk_buf_;
+            s.grab_hotkey = grab_hk_buf_;
             s.pause_hotkey = pause_hk_buf_;
             s.save(AppPaths::resolve("settings.json"));
             refreshGlobalAppHotkeys();
@@ -2253,6 +2614,22 @@ void UndekApp::renderSettingsWindow() {
         };
         slider("Move base time (ms)", p.path_base_ms, 0.0f, 600.0f, "%.0f");
         slider("Move time per log2 dist (ms)", p.path_fitts_ms, 0.0f, 300.0f, "%.0f");
+        const char* velocity_names[] = {"Minimum jerk", "Ease in-out", "Asymmetric"};
+        int velocity_index = 0;
+        if (p.velocity_profile == "ease") velocity_index = 1;
+        if (p.velocity_profile == "asymmetric") velocity_index = 2;
+        if (ImGui::Combo("Speed curve", &velocity_index, velocity_names, 3)) {
+            p.velocity_profile = velocity_index == 1   ? "ease"
+                                 : velocity_index == 2 ? "asymmetric"
+                                                       : "jerk";
+        }
+        textDisabledWrapped("Minimum jerk is the smoothest. Asymmetric spends less of the move "
+                            "speeding up and more of it settling, which suits short reaches.");
+        slider("Target width (px)", p.path_target_width, 1.0f, 400.0f, "%.0f");
+        slider("Step interval (ms)", p.step_interval_ms, 1.0f, 20.0f, "%.0f");
+        int corrections = p.path_correction_steps;
+        if (ImGui::SliderInt("Overshoot corrections", &corrections, 1, 8))
+            p.path_correction_steps = corrections;
         slider("Curve strength min", p.bezier_curve_strength_min, 0.0f, 0.6f);
         slider("Curve strength max", p.bezier_curve_strength_max, 0.0f, 0.6f);
         slider("Path wobble (px)", p.path_wobble_px, 0.0f, 4.0f);
@@ -2393,7 +2770,7 @@ void UndekApp::insertBuilderScript() {
 void UndekApp::renderBuilderWindow() {
     if (!show_builder_) return;
     ImGui::SetNextWindowSize(ImVec2(560, 430), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Visual builder", &show_builder_)) {
+    if (!ImGui::Begin("Visual builder", &show_builder_, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
     }
@@ -2564,6 +2941,44 @@ void UndekApp::renderBuilderWindow() {
                               : "Tick the steps to wrap first");
     }
 
+    // The picture check takes the same arguments as ImageExists, so a scaled or
+    // masked template is reachable without typing the line by hand.
+    ImGui::SetNextItemWidth(150);
+    ImGui::InputText("Picture", builder_image_buf_, sizeof(builder_image_buf_));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(52);
+    ImGui::InputInt("##pic_tol", &builder_image_tol_, 0, 0);
+    ImGui::SetItemTooltip("How far each pixel may be off, 0 to 255");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(52);
+    ImGui::InputInt("##pic_scale", &builder_image_scale_, 0, 0);
+    ImGui::SetItemTooltip("Template scale in percent, 100 compares it as it is");
+    ImGui::SameLine();
+    ImGui::Checkbox("Ignore", &builder_image_ignore_on_);
+    ImGui::SetItemTooltip("Treat one template colour as whatever is on screen there");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!builder_image_ignore_on_);
+    ImGui::SetNextItemWidth(72);
+    ImGui::InputInt("##pic_ignore", &builder_image_ignore_, 0, 0,
+                    ImGuiInputTextFlags_CharsHexadecimal);
+    ImGui::EndDisabled();
+    ImGui::SameLine(wrap_btn_x);
+    ImGui::BeginDisabled(builder_image_buf_[0] == '\0');
+    if (ImGui::Button("Wrap in if picture", ImVec2(wrap_btn_w, 0))) {
+        BuilderStep block;
+        block.action = BuilderAction::IfPicture;
+        block.image_path = builder_image_buf_;
+        block.image_tolerance = std::clamp(builder_image_tol_, 0, 255);
+        block.image_scale = std::clamp(builder_image_scale_, 25, 400);
+        block.image_ignore_set = builder_image_ignore_on_;
+        block.image_ignore = static_cast<unsigned int>(builder_image_ignore_ & 0xFFFFFF);
+        const int wrapped = wrapSelectedAnywhereWith(builder_steps_, block);
+        setStatus(wrapped > 0
+                      ? "Wrapped " + std::to_string(wrapped) + " group(s) in a picture check"
+                      : "Tick the steps to wrap first");
+    }
+    ImGui::EndDisabled();
+
     ImGui::Separator();
     if (builder_steps_.empty()) {
         ImGui::TextDisabled("No steps yet. A step looks like the preview line above.");
@@ -2652,7 +3067,7 @@ void UndekApp::renderBuilderRows(std::vector<BuilderStep>& steps, std::vector<in
 void UndekApp::renderRecorderWindow() {
     if (!show_rec_) return;
     ImGui::SetNextWindowSize(ImVec2(600, 440), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Recorded actions", &show_rec_)) {
+    if (!ImGui::Begin("Recorded actions", &show_rec_, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
     }
@@ -2904,6 +3319,7 @@ void UndekApp::renderShortcutsWindow() {
         row(s.show_hotkey, "Show or hide this window");
         row(s.stealth_hotkey, "Stealth hide (window, taskbar and tray)");
         row(s.picker_hotkey, "Grab the cursor position and pixel colour");
+        row(s.grab_hotkey, "Grab a picture for ImageExists");
         row(s.pause_hotkey, "Pause or resume a running macro");
 
         ImGui::EndTable();
@@ -2965,10 +3381,18 @@ void UndekApp::showWelcome(const FirstRunReport& report, const std::string& vers
 void UndekApp::renderWelcomeWindow() {
     if (!show_welcome_) return;
 
-    ImGui::SetNextWindowSize(ImVec2(540, 400), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+    // The height follows the content, which grows with however much the first
+    // start had to create, so the panel never opens with its button below the
+    // bottom edge waiting for a resize. The width is held at 540 so the wrapped
+    // paragraphs have something to wrap against.
+    ImGui::SetNextWindowSizeConstraints(ImVec2(540.0f, 0.0f),
+                                        ImVec2(540.0f, std::numeric_limits<float>::max()));
+    // A window that sizes itself only knows its size once it has been drawn, so
+    // the centre has to be applied every frame until it settles there.
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always,
                             ImVec2(0.5f, 0.5f));
-    if (!ImGui::Begin("Welcome to Undek Macro", &show_welcome_, ImGuiWindowFlags_NoCollapse)) {
+    if (!ImGui::Begin("Welcome to Undek Macro", &show_welcome_,
+                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
         return;
     }

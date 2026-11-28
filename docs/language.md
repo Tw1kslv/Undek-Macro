@@ -49,13 +49,32 @@ var target = Point(500, 300)
 var distance = 40
 var scaled = distance * 2 + 5
 var spot = FindImage("button.bmp", tolerance=10)
+var second = FindImage("row.bmp", tolerance=10, index=2)
+var red = FindColor(0xFF0000, region=Rect(0, 0, 640, 480))
+var nearest = FindColorSpiral(0x00FF00, from=Point(400, 300))
 Click(target)
 Click(spot)
 ```
 
 - `var name = Point(...)` creates a point variable.
 - `var name = <expression>` creates a number variable.
-- `var name = FindImage(...)` creates a point from a picture on screen.
+- `var name = FindImage(...)` creates a point from a picture on screen. It
+  takes the same `tolerance`, `region`, `scale` and `ignore` as `ImageExists`,
+  plus `index=<n>`, which returns the nth copy of the picture in reading order
+  (counted once per copy, not once per pixel) so a list of identical rows can be
+  walked. Asking for a copy that isn't there stops the run and says how many
+  were found.
+- `var name = FindColor(0xRRGGBB, tolerance=<0-255>, region=Rect(...))` creates
+  a point from the first pixel of that colour on screen, in reading order.
+- `var name = FindColorSpiral(0xRRGGBB, from=Point(x, y), tolerance=<0-255>,
+  region=Rect(...))` creates a point from the match nearest `from`. `from` is
+  required: a spiral that starts at (0, 0) is a guess, not a search. It scans
+  the whole region and keeps the nearest hit, so the answer doesn't depend on
+  the order pixels are visited in.
+
+Both colour finds stop the run with `FindColor: not on screen` when nothing
+matches, the same way `FindImage` does, because a macro that clicks a guess is
+worse than one that says what it couldn't find.
 - Reading a variable that was never set is a runtime error, not zero.
 
 ## Expressions
@@ -87,7 +106,7 @@ used anywhere a number is expected: `Wait(base * 2)`, `loop 3 + 1`,
 | `break` | Leaves the innermost loop. |
 | `Log("message")` | Writes to the Execution Log and `logs/`. |
 | `include "file.undek"` | Pastes another script in place. |
-| `Call("Name", <args>...)` | Runs a function registered from C++. |
+| `Call("Name", <args>...)` | Runs a function registered from C++, including one a plugin added. |
 | `if [not] <condition> { ... } [else { ... }]` | Branches. |
 
 ## Conditions
@@ -98,10 +117,23 @@ used anywhere a number is expected: `Wait(base * 2)`, `loop 3 + 1`,
 - `PixelAt(x, y) == 0xRRGGBB [tolerance <0-255>]` — a screen pixel matches a
   colour. The `==` and the colour are required, and an unreadable pixel never
   matches.
-- `ImageExists("file.bmp", tolerance=<0-255>, region=Rect(x, y, width,
-  height))` — a picture is somewhere on screen. Exact pixels unless a tolerance
-  is given. A region limits the search to that rectangle in desktop
-  coordinates, which is both faster and how you tell two identical icons apart.
+- `ColorExists(0xRRGGBB, tolerance=<0-255>, region=Rect(x, y, width, height))`
+  — a colour is somewhere in the region, or on the whole screen when no region
+  is given. This is the one to use when the pixel that matters isn't at a fixed
+  coordinate, and it is what `FindColor` and `FindColorSpiral` are built on.
+- `ImageExists("file", tolerance=<0-255>, region=Rect(x, y, width,
+  height), scale=<25-400>, ignore=0xRRGGBB)` — a picture is somewhere on
+  screen. The file is a BMP, PNG or JPEG, decided by its bytes rather than by
+  its extension, and a PNG with transparency is compared by its colour channels
+  alone. Exact pixels unless a tolerance is given. A region limits the search
+  to that rectangle in desktop coordinates, which is both faster and how you
+  tell two identical icons apart. `scale` resamples the template before
+  comparing, so a picture cropped at 100% still matches where the display draws
+  it at 125%. `ignore` names a colour that means "whatever is here": every
+  template pixel of exactly that colour is skipped, so a crop whose background
+  you flood filled with it matches over an animation. When a search finds
+  nothing the log says where it got closest and the tolerance that spot would
+  have needed, which is the number to raise `tolerance` to.
   A relative picture path is looked for as written, then beside the script, then
   in the app folder — the same three places `undek check` looks, so a picture it
   accepts is one a run will load.

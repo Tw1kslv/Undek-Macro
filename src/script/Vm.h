@@ -32,8 +32,9 @@ public:
 
     void run();
 
-    // Tests swap this for a fake frame; the default grabs the real desktop.
-    using ScreenGrabber = std::function<bool(ImageFrame&, std::string&)>;
+    // Tests swap this for a fake frame; the default grabs the real desktop. The
+    // area comes in so a region search only copies the part it will scan.
+    using ScreenGrabber = std::function<bool(const SearchArea&, ImageFrame&, std::string&)>;
     void setScreenGrabber(ScreenGrabber grab) { grab_ = std::move(grab); }
 
     // nullopt means the pixel couldn't be read, which is not the same answer as
@@ -63,9 +64,16 @@ private:
     Vec2 resolveTarget(const ClickStmt& stmt);
     bool evalCondition(const Condition& cond, bool quiet = false);
     const ImageFrame* templateImage(const std::string& path, std::string& error);
+    // The capture the image and colour checks share, refreshed when it is old,
+    // missing or covers a different rectangle.
+    bool currentFrame(const SearchArea& area, std::string& error);
+    std::optional<ColorHit> findColorOnScreen(unsigned int color, int tolerance,
+                                              const SearchArea& area, bool spiral, const Vec2& from,
+                                              std::string& error);
     std::optional<ImageMatch> findOnScreen(const std::string& path, int tolerance,
-                                           const SearchArea& area, std::string& error,
-                                           bool first_match = false);
+                                           const MatchOptions& options, const SearchArea& area,
+                                           std::string& error, bool first_match = false,
+                                           int index = 1, SearchReport* report = nullptr);
     void checkLimits();
     void checkDeadline() const;
     void pauseAwareSleep(double ms);
@@ -105,6 +113,9 @@ private:
     static constexpr int kCaptureReuseMs = 10;
     std::chrono::steady_clock::time_point frame_stamp_{};
     bool frame_fresh_ = false;
+    // What the cached frame covers. Two checks of different regions can't share
+    // one capture just because they happened a few milliseconds apart.
+    SearchArea frame_area_;
     PixelSampler pixel_sampler_ = [](int x, int y) {
         return ScreenSampler::pixelColor(x, y);
     };
