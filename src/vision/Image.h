@@ -149,12 +149,14 @@ std::optional<ColorHit> findNearestColor(const ImageFrame& frame, uint32_t color
 // Returns the `index`th match in row-major order, skipping the footprint of
 // every match it passes, so a repeated picture counts once per copy. `index`
 // past 1 turns `first_match` into a no-op. `report` may be null, and the
-// bookkeeping behind it is skipped entirely in that case.
+// bookkeeping behind it is skipped entirely in that case. `count_only` asks how
+// many copies there are instead of where one is, and returns nothing, so a
+// search that finds none is an answer rather than a miss.
 std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame& needle,
                                     int tolerance = 0,
                                     const std::function<void()>& checkpoint = nullptr,
                                     bool first_match = false, const SearchArea& area = {},
                                     int index = 1, const MatchOptions& options = {},
-                                    SearchReport* report = nullptr);
+                                    SearchReport* report = nullptr, bool count_only = false);
 
 } // namespace undek

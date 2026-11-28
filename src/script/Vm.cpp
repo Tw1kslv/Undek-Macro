@@ -36,6 +36,14 @@ MatchOptions imageOptions(int scale, bool ignore_set, unsigned int ignore) {
     return options;
 }
 
+// A Log line prints a number as it is read, without the fixed precision a
+// timing or a coordinate would need.
+std::string numberText(double value) {
+    std::ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
 } // namespace
 
 Vm::Vm(const Program& program, HumanizationProfile profile, IInputBackend& backend, bool dry_run,
@@ -152,6 +160,24 @@ std::optional<ImageMatch> Vm::findOnScreen(const std::string& path, int toleranc
     hit->x = screen_frame_.desktopX(hit->x);
     hit->y = screen_frame_.desktopY(hit->y);
     return hit;
+}
+
+bool Vm::countOnScreen(const std::string& path, int tolerance, const MatchOptions& options,
+                       const SearchArea& area, std::string& error, int& count) {
+    const ImageFrame* tpl = templateImage(path, error);
+    if (!tpl) return false;
+    if (!currentFrame(area, error)) return false;
+
+    SearchReport report;
+    findImage(
+        screen_frame_, *tpl, tolerance,
+        [this] {
+            cancel::throwIfRequested();
+            checkDeadline();
+        },
+        false, area, 1, options, &report, true);
+    count = report.matches;
+    return true;
 }
 
 bool Vm::currentFrame(const SearchArea& area, std::string& error) {
@@ -475,7 +501,23 @@ void Vm::execute(const Stmt& stmt) {
             std::ostringstream oss;
             if (v.is_number) {
                 num_vars_[v.name] = evalExpr(*v.value);
+                // A name is one kind of thing at a time. Leaving the other map
+                // alone let `var p = Point(..)` followed by `var p = 5` keep the
+                // old point around for MoveTo(p).
+                vars_.erase(v.name);
                 oss << "[var] " << v.name << " = " << num_vars_[v.name];
+            } else if (v.is_count) {
+                std::string error;
+                int count = 0;
+                if (!countOnScreen(v.image_path, v.image_tolerance,
+                                   imageOptions(v.image_scale, v.image_ignore_set, v.image_ignore),
+                                   v.image_region, error, count)) {
+                    throw std::runtime_error("CountImage: " + error + " (" + v.image_path + ")");
+                }
+                num_vars_[v.name] = static_cast<double>(count);
+                vars_.erase(v.name);
+                oss << "[var] " << v.name << " = " << count << " from CountImage \"" << v.image_path
+                    << "\"";
             } else if (v.is_image) {
                 std::string error;
                 SearchReport report;
@@ -489,6 +531,7 @@ void Vm::execute(const Stmt& stmt) {
                 const Vec2 p{static_cast<double>(found->centerX()),
                              static_cast<double>(found->centerY())};
                 vars_[v.name] = p;
+                num_vars_.erase(v.name);
                 oss << "[var] " << v.name << " = (" << p.x << ", " << p.y << ") from image \""
                     << v.image_path << "\" score " << std::fixed << std::setprecision(3)
                     << found->score;
@@ -503,12 +546,43 @@ void Vm::execute(const Stmt& stmt) {
                 }
                 const Vec2 p{static_cast<double>(found->x), static_cast<double>(found->y)};
                 vars_[v.name] = p;
+                num_vars_.erase(v.name);
                 oss << "[var] " << v.name << " = (" << p.x << ", " << p.y << ") from colour 0x"
                     << std::hex << v.color_value << std::dec;
             } else {
                 const Vec2 p = v.point_expr ? evalPoint(*v.point_expr) : v.point;
                 vars_[v.name] = p;
+                num_vars_.erase(v.name);
                 oss << "[var] " << v.name << " = (" << p.x << ", " << p.y << ")";
+            }
+            log(oss.str());
+            break;
+        }
+        case StmtKind::Assign: {
+            const auto& a = static_cast<const AssignStmt&>(stmt);
+            // Assigning to a name that was never declared used to be how a typo
+            // became a second variable that nothing ever reads.
+            if (num_vars_.count(a.name) == 0 && vars_.count(a.name) == 0) {
+                throw std::runtime_error("Unknown variable: " + a.name +
+                                         " (declare it with var first)");
+            }
+            std::ostringstream oss;
+            if (!a.is_number) {
+                const Vec2 p = a.point_expr ? evalPoint(*a.point_expr) : a.point;
+                vars_[a.name] = p;
+                num_vars_.erase(a.name);
+                oss << "[var] " << a.name << " = (" << p.x << ", " << p.y << ")";
+            } else if (a.value->kind == Expr::Kind::Variable && vars_.count(a.value->name) > 0) {
+                // A bare point variable on the right copies the point, so a
+                // target found earlier can be kept under another name.
+                const Vec2 p = vars_.at(a.value->name);
+                vars_[a.name] = p;
+                num_vars_.erase(a.name);
+                oss << "[var] " << a.name << " = (" << p.x << ", " << p.y << ")";
+            } else {
+                num_vars_[a.name] = evalExpr(*a.value);
+                vars_.erase(a.name);
+                oss << "[var] " << a.name << " = " << num_vars_[a.name];
             }
             log(oss.str());
             break;
@@ -591,9 +665,27 @@ void Vm::execute(const Stmt& stmt) {
             log("[break]");
             break_ = true;
             break;
-        case StmtKind::Log:
-            log("[log] " + static_cast<const LogStmt&>(stmt).message);
+        case StmtKind::Log: {
+            const auto& l = static_cast<const LogStmt&>(stmt);
+            std::string line = l.message;
+            for (const auto& part : l.parts) {
+                line += " ";
+                if (part.kind == LogPart::Kind::Text) {
+                    line += part.text;
+                } else if (part.kind == LogPart::Kind::Point) {
+                    const Vec2 p = part.point ? evalPoint(*part.point) : part.literal_point;
+                    line += "(" + numberText(p.x) + ", " + numberText(p.y) + ")";
+                } else if (part.number->kind == Expr::Kind::Variable &&
+                           vars_.count(part.number->name) > 0) {
+                    const Vec2 p = vars_.at(part.number->name);
+                    line += "(" + numberText(p.x) + ", " + numberText(p.y) + ")";
+                } else {
+                    line += numberText(evalExpr(*part.number));
+                }
+            }
+            log("[log] " + line);
             break;
+        }
         case StmtKind::Call: {
             const auto& call = static_cast<const CallStmt&>(stmt);
             FunctionRegistry& registry = functions_ ? *functions_ : FunctionRegistry::global();

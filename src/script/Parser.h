@@ -16,6 +16,7 @@ public:
 
 private:
     const Token& peek() const;
+    const Token& peekAt(size_t ahead) const;
     const Token& advance();
     bool match(TokenType t);
     bool check(TokenType t) const;
@@ -27,6 +28,7 @@ private:
     std::unique_ptr<Stmt> statement();
     std::unique_ptr<Stmt> profileStatement();
     std::unique_ptr<Stmt> varStatement();
+    std::unique_ptr<Stmt> assignStatement();
     std::unique_ptr<Stmt> loopStatement();
     std::unique_ptr<Stmt> ifStatement();
     std::unique_ptr<Stmt> clickStatement();

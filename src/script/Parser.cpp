@@ -70,6 +70,12 @@ const Token& Parser::advance() {
     return tokens_[pos_++];
 }
 
+const Token& Parser::peekAt(size_t ahead) const {
+    static const Token end_token{TokenType::End, "", 0, 0, 0};
+    if (tokens_.empty() || pos_ + ahead >= tokens_.size()) return end_token;
+    return tokens_[pos_ + ahead];
+}
+
 bool Parser::check(TokenType t) const {
     return peek().type == t;
 }
@@ -198,6 +204,8 @@ std::unique_ptr<Stmt> Parser::statement() {
         s = includeStatement();
     else if (check(TokenType::Call))
         s = callStatement();
+    else if (check(TokenType::Identifier) && peekAt(1).type == TokenType::Equals)
+        s = assignStatement();
     else
         throw std::runtime_error(lineErr("Unexpected token '" + peek().text + "'"));
 
@@ -380,7 +388,9 @@ std::unique_ptr<Stmt> Parser::varStatement() {
 
     if (check(TokenType::Point)) {
         stmt->point = parsePointExpr(stmt->point_expr);
-    } else if (match(TokenType::FindImage)) {
+    } else if (check(TokenType::FindImage) || check(TokenType::CountImage)) {
+        stmt->is_count = check(TokenType::CountImage);
+        advance();
         stmt->is_image = true;
         expect(TokenType::LParen, "Expected (");
         if (!check(TokenType::String)) {
@@ -407,9 +417,15 @@ std::unique_ptr<Stmt> Parser::varStatement() {
                 stmt->image_ignore = parseImageIgnore();
                 stmt->image_ignore_set = true;
             } else if (key == "index") {
+                if (stmt->is_count) {
+                    throw std::runtime_error(
+                        lineErr("CountImage counts every copy, so it takes no index"));
+                }
                 stmt->image_index = parseImageIndex();
             } else {
-                throw std::runtime_error(lineErr("unknown FindImage argument '" + key + "'"));
+                throw std::runtime_error(lineErr(std::string("unknown ") +
+                                                 (stmt->is_count ? "CountImage" : "FindImage") +
+                                                 " argument '" + key + "'"));
             }
         }
         expect(TokenType::RParen, "Expected )");
@@ -454,6 +470,20 @@ std::unique_ptr<Stmt> Parser::varStatement() {
         }
     } else {
         stmt->is_number = true;
+        stmt->value = expression();
+    }
+    return stmt;
+}
+
+std::unique_ptr<Stmt> Parser::assignStatement() {
+    auto stmt = std::make_unique<AssignStmt>();
+    if (!check(TokenType::Identifier)) throw std::runtime_error(lineErr("Expected variable name"));
+    stmt->name = advance().text;
+    expect(TokenType::Equals, "Expected = after the variable name");
+    if (check(TokenType::Point)) {
+        stmt->point = parsePointExpr(stmt->point_expr);
+        stmt->is_number = false;
+    } else {
         stmt->value = expression();
     }
     return stmt;
@@ -855,6 +885,22 @@ std::unique_ptr<Stmt> Parser::logStatement() {
     expect(TokenType::LParen, "Expected (");
     if (!check(TokenType::String)) throw std::runtime_error(lineErr("Log expects a string"));
     stmt->message = advance().text;
+    // Everything after the first string is joined onto the line with a space, so
+    // one Log can name a value without building the text in pieces.
+    while (match(TokenType::Comma)) {
+        LogPart part;
+        if (check(TokenType::String)) {
+            part.kind = LogPart::Kind::Text;
+            part.text = advance().text;
+        } else if (check(TokenType::Point)) {
+            part.kind = LogPart::Kind::Point;
+            part.literal_point = parsePointExpr(part.point);
+        } else {
+            part.kind = LogPart::Kind::Number;
+            part.number = expression();
+        }
+        stmt->parts.push_back(std::move(part));
+    }
     expect(TokenType::RParen, "Expected )");
     return stmt;
 }

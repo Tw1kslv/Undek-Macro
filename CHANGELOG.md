@@ -4,6 +4,30 @@ Version numbers follow the usual `major.minor.patch` reading: patch releases fix
 things, minor releases add things, and 1.0 is the first release I'm willing to
 call finished.
 
+## 1.31.0
+
+- **A variable can be changed.** `var` was the only way to give a name a value,
+  so a counter or a running total inside a loop needed a new name every time.
+  `x = x + 1` now updates a variable that already exists, a point variable
+  takes `Point(...)` or another point variable, and a name can change from a
+  point to a number. Assigning to a name that was never declared is refused,
+  because a typo used to have nowhere to go and a silently created variable is
+  worse than an error. Declaring or assigning a name also clears the other
+  kind, which closes an old gap where `var p = Point(1, 2)` followed by
+  `var p = 5` left the point behind for `MoveTo(p)`.
+- **A repeated picture can be counted.** `FindImage(..., index=)` could ask for
+  the third copy of a picture and stop the run when there were only two, which
+  is right for clicking and useless for watching.
+  `var n = CountImage("row.bmp", tolerance=, region=, scale=, ignore=)` answers
+  how many copies are on screen, and zero is the answer rather than a stopped
+  run. The scan steps over each copy, so a row of identical slots counts once
+  per slot instead of once per pixel along it. `CountImage` takes no `index`, since the
+  count is the whole answer.
+- **`Log` can print a value.** It took a literal string, so a run could not say
+  which spot it found or how many there were. `Log("spot", spot, "count", n)`
+  writes the message and each value after it, joined with a space, with a point
+  variable printed as `(x, y)` and an expression printed as its number.
+
 ## 1.30.0
 
 - **A grabbed picture can be a PNG or a JPEG.** Grab picture wrote a `.bmp`

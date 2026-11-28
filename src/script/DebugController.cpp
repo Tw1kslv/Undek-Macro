@@ -60,7 +60,9 @@ std::string describeStmt(const Stmt& s) {
         case StmtKind::VarAssign: {
             const auto& v = static_cast<const VarAssignStmt&>(s);
             if (v.is_image) {
-                std::string out = "var " + v.name + " = FindImage(\"" + v.image_path + "\"";
+                std::string out = "var " + v.name + " = " +
+                                  std::string(v.is_count ? "CountImage" : "FindImage") + "(\"" +
+                                  v.image_path + "\"";
                 if (v.image_tolerance > 0)
                     out += ", tolerance=" + std::to_string(v.image_tolerance);
                 if (v.image_scale != 100) out += ", scale=" + std::to_string(v.image_scale);
@@ -101,8 +103,14 @@ std::string describeStmt(const Stmt& s) {
             return "repeat_until " + describeCond(static_cast<const RepeatUntilStmt&>(s).cond);
         case StmtKind::Break:
             return "break";
-        case StmtKind::Log:
-            return "Log(\"" + static_cast<const LogStmt&>(s).message + "\")";
+        case StmtKind::Log: {
+            const auto& l = static_cast<const LogStmt&>(s);
+            return "Log(\"" + l.message + "\"" + (l.parts.empty() ? "" : ", ...") + ")";
+        }
+        case StmtKind::Assign: {
+            const auto& a = static_cast<const AssignStmt&>(s);
+            return a.name + " = " + (a.is_number ? std::string("...") : fmtPoint(a.point));
+        }
         case StmtKind::RandomWait: {
             const auto& r = static_cast<const RandomWaitStmt&>(s);
             return "RandomWait(" + fmtNum(r.min_ms) + ", " + fmtNum(r.max_ms) + ")";

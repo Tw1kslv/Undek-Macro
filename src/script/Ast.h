@@ -13,6 +13,7 @@ namespace undek::script {
 enum class StmtKind {
     Profile,
     VarAssign,
+    Assign,
     Loop,
     IfStmt,
     Click,
@@ -68,6 +69,7 @@ struct VarAssignStmt : Stmt {
     std::unique_ptr<PointExpr> point_expr;
     bool is_number = false;
     bool is_image = false; // var p = FindImage("ui.bmp") -> centre of the match
+    bool is_count = false; // var n = CountImage("ui.bmp") -> how many were there
     std::string image_path;
     int image_tolerance = 0;
     SearchArea image_region;
@@ -85,6 +87,17 @@ struct VarAssignStmt : Stmt {
     std::unique_ptr<PointExpr> color_from_expr;
     std::unique_ptr<Expr> value;
     VarAssignStmt() { kind = StmtKind::VarAssign; }
+};
+
+// x = 5, or p = Point(1, 2). A separate statement from `var` because the name
+// has to be one the script already declared.
+struct AssignStmt : Stmt {
+    std::string name;
+    Vec2 point;
+    std::unique_ptr<PointExpr> point_expr;
+    bool is_number = true;
+    std::unique_ptr<Expr> value;
+    AssignStmt() { kind = StmtKind::Assign; }
 };
 
 struct ClickStmt : Stmt {
@@ -206,8 +219,20 @@ struct BreakStmt : Stmt {
     BreakStmt() { kind = StmtKind::Break; }
 };
 
+// One piece of a Log line. The first argument stays a plain string, and the
+// rest are joined with a space so a run can say what it found.
+struct LogPart {
+    enum class Kind { Text, Number, Point };
+    Kind kind = Kind::Text;
+    std::string text;
+    std::unique_ptr<Expr> number;
+    std::unique_ptr<PointExpr> point;
+    Vec2 literal_point;
+};
+
 struct LogStmt : Stmt {
     std::string message;
+    std::vector<LogPart> parts;
     LogStmt() { kind = StmtKind::Log; }
 };
 

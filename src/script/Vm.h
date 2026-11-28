@@ -74,6 +74,10 @@ private:
                                            const MatchOptions& options, const SearchArea& area,
                                            std::string& error, bool first_match = false,
                                            int index = 1, SearchReport* report = nullptr);
+    // How many copies of a picture are on screen. Zero is a real answer, so a
+    // false return means the picture or the capture could not be used.
+    bool countOnScreen(const std::string& path, int tolerance, const MatchOptions& options,
+                       const SearchArea& area, std::string& error, int& count);
     void checkLimits();
     void checkDeadline() const;
     void pauseAwareSleep(double ms);

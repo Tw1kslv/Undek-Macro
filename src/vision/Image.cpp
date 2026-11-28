@@ -678,7 +678,8 @@ std::optional<ColorHit> findNearestColor(const ImageFrame& frame, uint32_t color
 std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame& needle,
                                     int tolerance, const std::function<void()>& checkpoint,
                                     bool first_match, const SearchArea& area, int index,
-                                    const MatchOptions& options, SearchReport* report) {
+                                    const MatchOptions& options, SearchReport* report,
+                                    bool count_only) {
     if (!haystack.valid() || !needle.valid()) return std::nullopt;
 
     // A scaled template is made here, from the picture the caller loaded, so the
@@ -815,6 +816,13 @@ std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame
 
             const double score =
                 1.0 - static_cast<double>(diff_sum) / (255.0 * 3.0 * static_cast<double>(compared));
+
+            if (count_only) {
+                ++seen;
+                // One copy counts once, not once per pixel along it.
+                ox += target.width - 1;
+                continue;
+            }
 
             if (index > 1) {
                 ++seen;

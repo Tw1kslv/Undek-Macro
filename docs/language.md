@@ -48,6 +48,8 @@ isn't quietly fighting your own humanization settings.
 var target = Point(500, 300)
 var distance = 40
 var scaled = distance * 2 + 5
+var hits = 0
+hits = hits + 1
 var spot = FindImage("button.bmp", tolerance=10)
 var second = FindImage("row.bmp", tolerance=10, index=2)
 var red = FindColor(0xFF0000, region=Rect(0, 0, 640, 480))
@@ -58,6 +60,16 @@ Click(spot)
 
 - `var name = Point(...)` creates a point variable.
 - `var name = <expression>` creates a number variable.
+- `name = <expression>` gives an existing variable a new value. A point
+  variable takes `Point(...)` or another point variable, so a target found
+  earlier can be kept under a second name. The name has to exist already:
+  assigning to one that was never declared is refused, because a typo would
+  otherwise make a second variable that nothing ever reads.
+- `var name = CountImage("row.bmp", tolerance=, region=, scale=, ignore=)`
+  creates a number variable holding how many copies of the picture are on
+  screen. It takes the same arguments as `ImageExists` and no `index`. Finding
+  none is the answer `0` rather than a stopped run, which is what a script
+  watching a list needs.
 - `var name = FindImage(...)` creates a point from a picture on screen. It
   takes the same `tolerance`, `region`, `scale` and `ignore` as `ImageExists`,
   plus `index=<n>`, which returns the nth copy of the picture in reading order
@@ -91,6 +103,7 @@ used anywhere a number is expected: `Wait(base * 2)`, `loop 3 + 1`,
 |---|---|
 | `profile default_sigma=<ms>` | Sets the timing spread for this script. Any other setting name is an error. |
 | `var ...` | Creates a variable (see above). |
+| `name = <expr>` | Changes an existing number or point variable. |
 | `Wait(<expr>, humanize=true\|false)` | Waits, humanized unless told otherwise. |
 | `RandomWait(<min>, <max>)` | Waits a uniformly random time in the range. |
 | `MoveTo(<point>, humanize=...)` | Moves the cursor. |
@@ -104,10 +117,15 @@ used anywhere a number is expected: `Wait(base * 2)`, `loop 3 + 1`,
 | `repeat_until [not] <condition> { ... }` | Runs once, then until a condition holds. |
 | `WaitUntil(<condition>, timeout=<ms>)` | Polls a condition until it's true or the timeout expires. |
 | `break` | Leaves the innermost loop. |
-| `Log("message")` | Writes to the Execution Log and `logs/`. |
+| `Log("message", <value>...)` | Writes to the Execution Log and `logs/`. |
 | `include "file.undek"` | Pastes another script in place. |
 | `Call("Name", <args>...)` | Runs a function registered from C++, including one a plugin added. |
 | `if [not] <condition> { ... } [else { ... }]` | Branches. |
+
+`Log` joins everything after its first string with a space, so one line can
+report what was found: `Log("spot", spot, "count", n)` writes
+`[log] spot (412, 260) count 3`. A number expression prints as a number and a
+point variable prints as `(x, y)`, which saves building the sentence in pieces.
 
 ## Conditions
 

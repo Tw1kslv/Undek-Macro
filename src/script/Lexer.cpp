@@ -148,6 +148,7 @@ Token Lexer::identifierOrKeyword() {
         {"PixelAt", TokenType::PixelAt},
         {"ImageExists", TokenType::ImageExists},
         {"FindImage", TokenType::FindImage},
+        {"CountImage", TokenType::CountImage},
         {"ColorExists", TokenType::ColorExists},
         {"FindColor", TokenType::FindColor},
         {"FindColorSpiral", TokenType::FindColorSpiral},

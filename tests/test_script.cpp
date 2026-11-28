@@ -1743,6 +1743,86 @@ int main() {
         }
 
         {
+            const auto logs = runDry("var x = 1 loop 3 { x = x + 1 } Log(\"x\", x)");
+            check(count(logs, "[log] x 4") == 1, "a variable keeps its value across a loop");
+        }
+        {
+            const auto logs = runDry("var p = Point(10, 20) Log(\"at\", p, \"twice\", 2 * 5)");
+            check(count(logs, "[log] at (10, 20) twice 10") == 1,
+                  "Log prints a point and a number");
+        }
+        {
+            std::string err;
+            runDry("typo = 1", &err);
+            check(err.find("Unknown variable") != std::string::npos,
+                  "assigning to an undeclared name is refused: " + err);
+        }
+        {
+            const auto logs = runDry("var p = Point(1, 2) var q = Point(5, 6) p = q Log(\"p\", p)");
+            check(count(logs, "[log] p (5, 6)") == 1, "a point variable can be copied to another");
+        }
+        {
+            const auto logs = runDry("var p = Point(1, 2) p = 7 Log(\"p\", p)");
+            check(count(logs, "[log] p 7") == 1, "a name can change from a point to a number");
+        }
+        {
+            const auto logs = runDry("var p = Point(1, 2) var p = 5 Log(\"p\", p)");
+            check(count(logs, "[log] p 5") == 1,
+                  "a new var of another kind replaces the old value");
+        }
+
+        {
+            undek::ImageFrame many = screen;
+            for (int y = 0; y < 3; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    many.pixels[static_cast<size_t>(2 + y) * 40 + (30 + x)] = 0xFF8800;
+                    many.pixels[static_cast<size_t>(18 + y) * 40 + (2 + x)] = 0xFF8800;
+                }
+            }
+            auto manyGrab = [&](const undek::SearchArea&, undek::ImageFrame& out,
+                                std::string& err) {
+                out = many;
+                err.clear();
+                return true;
+            };
+            auto runMany = [&](const std::string& src, std::string* error = nullptr) {
+                std::vector<std::string> logs;
+                try {
+                    undek::script::Lexer lexer(src);
+                    undek::script::Parser parser(lexer.tokenize());
+                    const auto program = parser.parse();
+                    undek::HumanizationProfile profile = undek::HumanizationProfile::defaults();
+                    profile.log_to_file = false;
+                    NullBackend backend;
+                    undek::script::Vm vm(program, profile, backend, true,
+                                         [&](const std::string& m) { logs.push_back(m); });
+                    vm.setScreenGrabber(manyGrab);
+                    vm.run();
+                } catch (const std::exception& ex) {
+                    if (error) *error = ex.what();
+                }
+                return logs;
+            };
+
+            const auto three =
+                runMany("var n = CountImage(\"test_ui_patch.bmp\") Log(\"count\", n)");
+            check(count(three, "[log] count 3") == 1, "CountImage counts every copy on screen");
+
+            const auto none = runMany("var n = CountImage(\"test_ui_patch.bmp\", "
+                                      "region=Rect(35, 25, 4, 4)) Log(\"count\", n)");
+            check(count(none, "[log] count 0") == 1, "CountImage answers zero instead of stopping");
+
+            std::string err;
+            runMany("var n = CountImage(\"test_ui_patch.bmp\", index=2)", &err);
+            check(err.find("no index") != std::string::npos, "CountImage takes no index: " + err);
+            err.clear();
+            runMany("var n = CountImage(\"not_on_disk.bmp\")", &err);
+            check(err.find("CountImage") != std::string::npos &&
+                      err.find("template not found") != std::string::npos,
+                  "a missing CountImage picture says so: " + err);
+        }
+
+        {
             // A capture that starts left of the primary monitor still clicks the
             // right desktop point
             undek::ImageFrame shifted = screen;

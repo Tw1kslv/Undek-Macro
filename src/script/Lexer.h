@@ -43,6 +43,7 @@ enum class TokenType {
     PixelAt,
     ImageExists,
     FindImage,
+    CountImage,
     ColorExists,
     FindColor,
     FindColorSpiral,
