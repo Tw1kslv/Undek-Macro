@@ -4,6 +4,23 @@ Version numbers follow the usual `major.minor.patch` reading: patch releases fix
 things, minor releases add things, and 1.0 is the first release I'm willing to
 call finished.
 
+## 1.32.0
+
+- **Ctrl+Z works in the script editor.** The text field had the small undo a
+  text box keeps, which only reached back to the moment it was clicked into,
+  and the builder, the recorder and Grab picture wrote into the script with no
+  way back at all. The editor keeps its own history now: Ctrl+Z and Ctrl+Y,
+  plus Undo and Redo at the top of the Edit menu, step through every change the
+  script has had, typed, pasted, built, recorded or grabbed. A burst of typing
+  is one step, so undo gives back what was typed rather than one letter, and a
+  pause ends the burst. Undoing back onto the saved file clears the unsaved
+  marker and the save prompt with it.
+- **A parse error can be jumped to.** A check or a failed run marks its line in
+  red but left the caret wherever it was, so a long script still had to be
+  scrolled to find it. While there is an error line the toolbar grows a `Go to
+  line N` button, and it puts the caret at the start of that line and scrolls
+  the code view to it.
+
 ## 1.31.0
 
 - **A variable can be changed.** `var` was the only way to give a name a value,

@@ -68,7 +68,7 @@ If the DLL or driver isn't found, Undek falls back to `SendInput`, so this step 
 
 ## Features
 
-- **Desktop Editor & Runner:** Create, edit, dry-run and manage `.undek` scripts in one window, with syntax highlighting, line numbers, a live execution log and an interactive path preview. The preview lets you pick the start and target points, bend the curve, wobble and overshoot, and see which parts of the move take the longest. Drag the bar above the log to give the script more room (double-click to reset), right-click the macro list for Duplicate / Rename / Delete, and the **Help** menu opens this README, the grammar in `docs/language.md`, the macros and examples folders and the current shortcuts.
+- **Desktop Editor & Runner:** Create, edit, dry-run and manage `.undek` scripts in one window, with syntax highlighting, line numbers, undo and redo, a live execution log and an interactive path preview. The preview lets you pick the start and target points, bend the curve, wobble and overshoot, and see which parts of the move take the longest. Drag the bar above the log to give the script more room (double-click to reset), right-click the macro list for Duplicate / Rename / Delete, and the **Help** menu opens this README, the grammar in `docs/language.md`, the macros and examples folders and the current shortcuts.
 
 - **Macro Debugger:** Set breakpoints by clicking the line-number gutter, then step through a script statement by statement. The Debugger window shows the paused line, script variables, held keys/buttons and an execution history.
 

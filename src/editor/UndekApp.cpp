@@ -305,6 +305,19 @@ void buildLineTokens(const std::string& line, std::vector<EditorLineToken>& out)
     }
 }
 
+// Byte offset of the start of a 1 based line, or the end of the text when the
+// line runs past it.
+int lineStartOffset(const char* text, int len, int line) {
+    int offset = 0;
+    for (int at = 1; at < line; ++at) {
+        const char* nl = static_cast<const char*>(
+            std::memchr(text + offset, '\n', static_cast<size_t>(len - offset)));
+        if (!nl) return len;
+        offset = static_cast<int>(nl - text) + 1;
+    }
+    return offset;
+}
+
 } // namespace
 
 UndekApp::UndekApp() :
@@ -332,6 +345,7 @@ UndekApp::UndekApp() :
     } else {
         script_path_ = "macros/new_macro.undek";
         script_source_ = MacroLibrary::defaultTemplate();
+        resetHistory();
         dirty_ = true;
     }
     setProfilePath(profile_path_);
@@ -470,6 +484,7 @@ void UndekApp::captureCursorAndPixel() {
 
     script_source_ += snippet.str();
     dirty_ = true;
+    recordScriptEdit(false);
     ImGui::SetClipboardText(snippet.str().c_str());
     appendLog("[PICKER] Point(" + std::to_string(x) + ", " + std::to_string(y) + ") color " +
                   hex.str() + " (added to script & clipboard)",
@@ -599,6 +614,7 @@ void UndekApp::finishTemplateGrab() {
             << "// if ImageExists(\"" << name << "\", tolerance=12) { Log(\"found\") }\n";
     script_source_ += snippet.str();
     dirty_ = true;
+    recordScriptEdit(false);
     ImGui::SetClipboardText(snippet.str().c_str());
     appendLog("[GRAB] Saved " + name + " (" + std::to_string(shot.width) + "x" +
                   std::to_string(shot.height) + "), snippet added to the script",
@@ -608,6 +624,8 @@ void UndekApp::finishTemplateGrab() {
 void UndekApp::loadScript(const std::string& path) {
     script_path_ = path;
     script_source_ = script::readFile(AppPaths::resolve(path));
+    saved_source_ = script_source_;
+    resetHistory();
     dirty_ = false;
     error_line_ = -1;
     debug_line_ = -1;
@@ -644,10 +662,96 @@ bool UndekApp::saveCurrentScript() {
         setStatus("Save failed: " + script_path_);
         return false;
     }
+    saved_source_ = script_source_;
     dirty_ = false;
     library_.refresh();
     setStatus("Saved " + script_path_);
     return true;
+}
+
+void UndekApp::resetHistory() {
+    undo_stack_.clear();
+    redo_stack_.clear();
+    undo_anchor_ = script_source_;
+    undo_typing_ = false;
+    reload_source_ = true;
+}
+
+void UndekApp::recordScriptEdit(bool typing) {
+    // A burst of typing is one step: Ctrl+Z gives back what was typed, not one
+    // letter at a time, and a pause ends the burst. Anything else, a paste, a
+    // newline, the builder or a grab, starts a step of its own.
+    const double now = ImGui::GetTime();
+    const bool same_run = typing && undo_typing_ && (now - undo_last_edit_) < 0.8;
+    undo_last_edit_ = now;
+    if (same_run) {
+        undo_anchor_ = script_source_;
+        return;
+    }
+    if (undo_anchor_ == script_source_) return;
+    if (undo_stack_.size() >= 100) undo_stack_.erase(undo_stack_.begin());
+    undo_stack_.push_back(undo_anchor_);
+    redo_stack_.clear();
+    undo_typing_ = typing;
+    undo_anchor_ = script_source_;
+}
+
+void UndekApp::applyScriptText() {
+    // Undoing back onto what is on disk is not a change any more, so the save
+    // prompt doesn't outlive the edit it was asking about.
+    dirty_ = script_source_ != saved_source_;
+    error_line_ = -1;
+    undo_anchor_ = script_source_;
+    undo_last_edit_ = 0.0;
+    undo_typing_ = false;
+    reload_source_ = true;
+}
+
+void UndekApp::undoScriptEdit() {
+    if (undo_stack_.empty()) {
+        setStatus("Nothing to undo");
+        return;
+    }
+    if (redo_stack_.size() >= 100) redo_stack_.erase(redo_stack_.begin());
+    redo_stack_.push_back(script_source_);
+    script_source_ = undo_stack_.back();
+    undo_stack_.pop_back();
+    applyScriptText();
+    setStatus("Undid the last script change");
+}
+
+void UndekApp::redoScriptEdit() {
+    if (redo_stack_.empty()) {
+        setStatus("Nothing to redo");
+        return;
+    }
+    if (undo_stack_.size() >= 100) undo_stack_.erase(undo_stack_.begin());
+    undo_stack_.push_back(script_source_);
+    script_source_ = redo_stack_.back();
+    redo_stack_.pop_back();
+    applyScriptText();
+    setStatus("Redid the script change");
+}
+
+void UndekApp::goToSourceLine(int line) {
+    const int total =
+        static_cast<int>(std::count(script_source_.begin(), script_source_.end(), '\n')) + 1;
+    goto_line_ = std::clamp(line, 1, total);
+    focus_source_ = true;
+}
+
+int UndekApp::sourceInputCallback(ImGuiInputTextCallbackData* data) {
+    auto* app = static_cast<UndekApp*>(data->UserData);
+    if (!app || data->EventFlag != ImGuiInputTextFlags_CallbackAlways || app->goto_line_ <= 0)
+        return 0;
+    // Only walks the text as far as the line asked for, and the field's own
+    // scroll follows the caret from here.
+    const int pos = lineStartOffset(data->Buf, data->BufTextLen, app->goto_line_);
+    data->CursorPos = pos;
+    data->SelectionStart = pos;
+    data->SelectionEnd = pos;
+    app->goto_line_ = 0;
+    return 0;
 }
 
 void UndekApp::runScript(bool dry_run) {
@@ -752,7 +856,8 @@ void UndekApp::checkCurrentScript() {
     for (const auto& p : problems) {
         appendLog("[check] line " + std::to_string(p.line) + ": " + p.message, false);
     }
-    // Put the cursor on the first one, since that's the one to fix next.
+    // Mark the first one, since that's the one to fix next. The toolbar button
+    // in the editor is what moves the caret to it.
     error_line_.store(problems.front().line);
     setStatus("Check found " + std::to_string(problems.size()) + " problem(s)");
 }
@@ -913,6 +1018,8 @@ void UndekApp::deleteMacro() {
     if (sameScriptPath(script_path_, path)) {
         script_path_ = "";
         script_source_ = "";
+        saved_source_.clear();
+        resetHistory();
         dirty_ = false;
     }
 }
@@ -1118,6 +1225,7 @@ void UndekApp::insertRecordedScript() {
 
     script_source_ += "\n// Recorded sequence\n" + body;
     dirty_ = true;
+    recordScriptEdit(false);
     setStatus("Inserted " + std::to_string(kept) + " recorded steps");
 }
 
@@ -1311,6 +1419,9 @@ void UndekApp::renderMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Edit")) {
+            if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !undo_stack_.empty())) undoScriptEdit();
+            if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !redo_stack_.empty())) redoScriptEdit();
+            ImGui::Separator();
             if (ImGui::MenuItem("Pick cursor & color", AppSettings::get().picker_hotkey.c_str())) {
                 captureCursorAndPixel();
             }
@@ -1783,6 +1894,14 @@ void UndekApp::renderEditor(float width, float height) {
     ImGui::SameLine();
     if (ImGui::Button("Debug (F7)")) runDebug();
     ImGui::SetItemTooltip("Runs until a breakpoint, then steps line by line (F7)");
+    // The red row already says where a check or a run stopped, and this puts
+    // the caret there so a long script doesn't have to be scrolled by hand.
+    if (error_line_.load() > 0) {
+        ImGui::SameLine();
+        const std::string go_label = "Go to line " + std::to_string(error_line_.load());
+        if (ImGui::Button(go_label.c_str())) goToSourceLine(error_line_.load());
+        ImGui::SetItemTooltip("Puts the caret on the line the check or the run stopped at");
+    }
     if (running_.load()) {
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.22f, 0.22f, 1.0f));
@@ -1853,19 +1972,44 @@ void UndekApp::renderEditor(float width, float height) {
                       IM_COL32(18, 19, 25, 255), 4.0f);
 
     ImGui::SetCursorScreenPos(ImVec2(code_origin.x + gutter_w, code_origin.y));
+    const ImGuiID src_id = ImGui::GetID("##source");
+    // A script replaced from code has to reach the field before it runs, or the
+    // field's own copy of the old text is written straight back over it.
+    if (reload_source_) {
+        if (ImGuiInputTextState* st = ImGui::GetInputTextState(src_id)) {
+            st->ReloadUserBufAndKeepSelection();
+        }
+        reload_source_ = false;
+    }
+    if (focus_source_) {
+        ImGui::SetKeyboardFocusHere();
+        focus_source_ = false;
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.12f, 0.12f, 0.16f, 1.0f));
-    if (ImGui::InputTextMultiline("##source", &script_source_,
-                                  ImVec2(code_avail.x - gutter_w, code_avail.y),
-                                  ImGuiInputTextFlags_AllowTabInput)) {
-        dirty_ = true;
+    const size_t before_len = script_source_.size();
+    const size_t before_lines =
+        static_cast<size_t>(std::count(script_source_.begin(), script_source_.end(), '\n'));
+    // The field owns the text while it is being typed in, so its own undo is off
+    // and the stack above is the one Ctrl+Z reads.
+    const bool edited = ImGui::InputTextMultiline(
+        "##source", &script_source_, ImVec2(code_avail.x - gutter_w, code_avail.y),
+        ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_NoUndoRedo |
+            ImGuiInputTextFlags_CallbackAlways,
+        &UndekApp::sourceInputCallback, this);
+    if (edited) {
+        const size_t after_lines =
+            static_cast<size_t>(std::count(script_source_.begin(), script_source_.end(), '\n'));
+        const long grew = static_cast<long>(script_source_.size()) - static_cast<long>(before_len);
+        recordScriptEdit(after_lines == before_lines && (grew == 1 || grew == -1));
+        dirty_ = script_source_ != saved_source_;
         error_line_ = -1;
     }
-    const ImGuiID src_id = ImGui::GetItemID();
     // Ask "is the text field focused" here, while it is still the last item.
     // Further down we add the gutter InvisibleButton, and IsItemActive() would
     // then answer for that button instead - which is why the caret never drew.
     const bool source_active = ImGui::IsItemActive();
+    source_focused_ = source_active;
     ImGui::PopStyleColor(2);
 
     float scroll_x = 0.0f;
@@ -2764,6 +2908,7 @@ void UndekApp::insertBuilderScript() {
 
     script_source_ += "\n// Built with the visual builder\n" + body;
     dirty_ = true;
+    recordScriptEdit(false);
     setStatus("Inserted " + std::to_string(builder_steps_.size()) + " built steps");
 }
 
@@ -3314,6 +3459,8 @@ void UndekApp::renderShortcutsWindow() {
         row("F10 / F8", "Step / continue while paused");
         row("Ctrl+S", "Save the script");
         row("Ctrl+N", "New macro");
+        row("Ctrl+Z", "Undo the last script change");
+        row("Ctrl+Y", "Redo it");
         row("F1", "Open the scripting reference");
         row(toggle_key.empty() ? "(unbound)" : toggle_key, "Turn all macros on and off");
         row(s.show_hotkey, "Show or hide this window");
@@ -3491,6 +3638,17 @@ void UndekApp::renderFrame() {
     if (!dialog_open) {
         if (ImGui::IsKeyPressed(ImGuiKey_S, false) && ImGui::GetIO().KeyCtrl) saveCurrentScript();
         if (ImGui::IsKeyPressed(ImGuiKey_N, false) && ImGui::GetIO().KeyCtrl) requestNewMacro();
+        // The script field has its own undo switched off, so these keys are free
+        // for the script's history. Another text field keeps them.
+        if (ImGui::GetIO().KeyCtrl && (source_focused_ || !ImGui::GetIO().WantTextInput)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+                if (ImGui::GetIO().KeyShift)
+                    redoScriptEdit();
+                else
+                    undoScriptEdit();
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) redoScriptEdit();
+        }
         if (ImGui::IsKeyPressed(ImGuiKey_F1, false)) {
             openHelpFile("README.md", "https://github.com/Tw1kslv/Undek-Macro/blob/main/README.md");
         }

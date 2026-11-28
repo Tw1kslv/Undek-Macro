@@ -22,6 +22,8 @@
 #include <thread>
 #include <vector>
 
+struct ImGuiInputTextCallbackData;
+
 namespace undek::script {
 class DebugController;
 }
@@ -111,6 +113,13 @@ private:
     void stopRecording();
     void insertRecordedScript();
     void insertBuilderScript();
+    void recordScriptEdit(bool typing);
+    void undoScriptEdit();
+    void redoScriptEdit();
+    void applyScriptText();
+    void resetHistory();
+    void goToSourceLine(int line);
+    static int sourceInputCallback(ImGuiInputTextCallbackData* data);
     void renderRecorderWindow();
     void renderBuilderWindow();
     void renderBuilderRows(std::vector<BuilderStep>& steps, std::vector<int> path);
@@ -125,6 +134,8 @@ private:
     std::string profile_path_;
     std::string bindings_path_;
     std::string script_source_;
+    // What is on disk, so undoing back to the saved text stops asking to save.
+    std::string saved_source_;
     std::string del_confirm_name_;
     std::string status_msg_;
     std::string timing_preview_;
@@ -184,6 +195,19 @@ private:
     bool show_unsaved_ = false;
     int edit_ln_ = -1;
     int edit_col_ = -1;
+    // The script before each change, oldest first. The text field's own undo is
+    // off, so this is the only history and it covers the builder, the recorder
+    // and a grab as well as typing.
+    std::vector<std::string> undo_stack_;
+    std::vector<std::string> redo_stack_;
+    std::string undo_anchor_;
+    // When the last edit landed, so a pause ends a run of typing.
+    double undo_last_edit_ = 0.0;
+    bool undo_typing_ = false;
+    bool reload_source_ = false;
+    bool focus_source_ = false;
+    bool source_focused_ = false;
+    int goto_line_ = 0;
     std::atomic<int> error_line_{-1};
     std::atomic<int> debug_line_{-1};
     float prev_tx_ = 0.0f;
