@@ -7,6 +7,11 @@
 
 namespace undek {
 
+// One packet gap in [min, min + jitter], right skewed: most gaps sit near the
+// floor with a tail toward the ceiling, unlike uniform. Shared so a test can
+// look at the shape without a clock.
+double samplePacketGap(double min_ms, double jitter_ms, std::mt19937& rng);
+
 class ThrottledInputBackend : public IInputBackend {
 public:
     ThrottledInputBackend(std::unique_ptr<IInputBackend> inner, double min_gap_ms,
@@ -25,6 +30,7 @@ public:
 
 private:
     void gate();
+    double sampleGap();
     // Releases never wait and never check the cancel flag: a Stop must not
     // leave a key or button held down.
     void markSent();

@@ -18,10 +18,8 @@ bool g_claimed = false;
 #ifdef _WIN32
 HANDLE g_lock = nullptr;
 
-// The window class, not the title: the title carries the version number, so it
-// changes with every release.
 void bringRunningEditorForward() {
-    const HWND running = FindWindowA("UndekMacro", nullptr);
+    const HWND running = FindWindowA("AppShell", nullptr);
     if (!running) return;
     ShowWindow(running, SW_RESTORE);
     SetForegroundWindow(running);
@@ -34,7 +32,7 @@ bool claimEditorInstance(std::string& error_out) {
     if (g_claimed) return true;
 
 #ifdef _WIN32
-    g_lock = CreateMutexA(nullptr, TRUE, "Local\\UndekMacro-Editor");
+    g_lock = CreateMutexA(nullptr, TRUE, "Local\\{6F1C2D8A-4B37-4E19-9C2A-8D5F7B3E1A64}");
     if (!g_lock) {
         // An unusual failure here shouldn't keep the editor shut.
         g_claimed = true;

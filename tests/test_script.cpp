@@ -969,6 +969,16 @@ int main() {
               "a NaN packet delay is refused instead of slipping past every comparison");
 
         p = undek::HumanizationProfile::defaults();
+        p.click_hold_min_ms = 120.0;
+        p.click_hold_max_ms = 40.0;
+        check(!p.validate(err) && err.find("click hold") != std::string::npos,
+              "a click hold range that runs backwards is refused");
+
+        p = undek::HumanizationProfile::defaults();
+        check(p.click_hold_min_ms == 35.0 && p.click_hold_max_ms == 110.0,
+              "a click holds the button for a human length by default");
+
+        p = undek::HumanizationProfile::defaults();
         p.path_fitts_ms = std::numeric_limits<double>::infinity();
         check(!p.validate(err) && err.find("path_fitts_ms") != std::string::npos,
               "an infinite path timing is refused");
@@ -2410,6 +2420,28 @@ int main() {
         check(!hopeless.clickLeft().ok, "a release that keeps failing is still reported");
     }
 
+    // The packet gap is drawn right skewed inside its bounds, not uniformly
+    {
+        std::mt19937 gen(1234u);
+        const double lo = 15.0;
+        const double jitter = 5.0;
+        const int n = 4000;
+        int outside = 0;
+        int below_mid = 0;
+        int top_quarter = 0;
+        for (int i = 0; i < n; ++i) {
+            const double g = undek::samplePacketGap(lo, jitter, gen);
+            if (g < lo || g > lo + jitter) ++outside;
+            if (g < lo + jitter * 0.5) ++below_mid;
+            if (g > lo + jitter * 0.75) ++top_quarter;
+        }
+        check(outside == 0, "every packet gap stays inside the configured range");
+        check(below_mid > n * 85 / 100, "most gaps sit near the floor, not the middle");
+        check(top_quarter < n / 20, "the top of the range stays rare, unlike a uniform draw");
+        check(undek::samplePacketGap(12.0, 0.0, gen) == 12.0,
+              "no jitter means exactly the minimum");
+    }
+
     // A release that fails or throws must not strand the other held keys
     {
         struct FlakyReleaseBackend : NullBackend {
@@ -2609,7 +2641,7 @@ int main() {
     // Failures from humanized input reach the log
     {
         struct NoClickBackend : NullBackend {
-            undek::InputResult clickLeft() override {
+            undek::InputResult mouseDown(const std::string&) override {
                 return undek::InputResult::fail("blocked by the desktop");
             }
         };
@@ -2641,6 +2673,12 @@ int main() {
             undek::InputResult clickLeft() override {
                 ++active_buttons;
                 events.push_back("ClickLeft");
+                return undek::InputResult::uncertain("press landed, release refused");
+            }
+            // The humanized click presses and releases itself now, so the press
+            // is where the one that can't let go has to land.
+            undek::InputResult mouseDown(const std::string& b) override {
+                NullBackend::mouseDown(b);
                 return undek::InputResult::uncertain("press landed, release refused");
             }
             undek::InputResult mouseUp(const std::string& b) override {

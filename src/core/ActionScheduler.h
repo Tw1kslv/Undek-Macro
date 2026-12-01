@@ -31,6 +31,13 @@ public:
                          double box_half_h = 0);
     void pressKey(const std::string& key, double hold_min_ms, double hold_max_ms, bool humanize);
 
+    // How long a click keeps the button down. Sampled per click through the
+    // profile's hold variability.
+    void setClickHold(double min_ms, double max_ms) {
+        click_hold_min_ms_ = min_ms;
+        click_hold_max_ms_ = max_ms;
+    }
+
     // Called with every failed input the scheduler sends; also used for the
     // release attempt when a hold is cut short.
     using InputReporter = std::function<void(const InputResult&, const std::string&)>;
@@ -73,6 +80,8 @@ private:
     ReleaseCallback released_;
     UncertainPressCallback uncertain_press_;
     ReleaseQuery release_query_;
+    double click_hold_min_ms_ = 35.0;
+    double click_hold_max_ms_ = 110.0;
     std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::time_point::max();
 };
 

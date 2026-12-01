@@ -234,6 +234,8 @@ bool HumanizationProfile::loadFromFile(const std::string& path, HumanizationProf
     getb("min_packet_delay_enabled", parsed.min_packet_delay_enabled);
     getd("min_packet_delay_ms", parsed.min_packet_delay_ms);
     getd("min_packet_delay_jitter_ms", parsed.min_packet_delay_jitter_ms);
+    getd("click_hold_min_ms", parsed.click_hold_min_ms);
+    getd("click_hold_max_ms", parsed.click_hold_max_ms);
     getb("miss_input_enabled", parsed.miss_input_enabled);
     getd("miss_probability", parsed.miss_probability);
     getb("fatigue_focus_enabled", parsed.fatigue_focus_enabled);
@@ -304,6 +306,8 @@ bool HumanizationProfile::saveToFile(const std::string& path) const {
     j["min_packet_delay_enabled"] = min_packet_delay_enabled;
     j["min_packet_delay_ms"] = min_packet_delay_ms;
     j["min_packet_delay_jitter_ms"] = min_packet_delay_jitter_ms;
+    j["click_hold_min_ms"] = click_hold_min_ms;
+    j["click_hold_max_ms"] = click_hold_max_ms;
     j["miss_input_enabled"] = miss_input_enabled;
     j["miss_probability"] = miss_probability;
     j["fatigue_focus_enabled"] = fatigue_focus_enabled;
@@ -382,6 +386,8 @@ bool HumanizationProfile::validate(std::string& error) const {
         {"key_overlap_max_ms", key_overlap_max_ms},
         {"min_packet_delay_ms", min_packet_delay_ms},
         {"min_packet_delay_jitter_ms", min_packet_delay_jitter_ms},
+        {"click_hold_min_ms", click_hold_min_ms},
+        {"click_hold_max_ms", click_hold_max_ms},
         {"max_runtime_sec", max_runtime_sec},
     };
     for (const auto& entry : numbers) {
@@ -449,6 +455,9 @@ bool HumanizationProfile::validate(std::string& error) const {
         return fail("key overlap range is invalid");
     if (min_packet_delay_ms < 0.0 || min_packet_delay_jitter_ms < 0.0)
         return fail("packet delay settings must be >= 0");
+    if (click_hold_min_ms < 0.0 || click_hold_max_ms < click_hold_min_ms)
+        return fail("click hold range is invalid");
+    if (click_hold_max_ms > 5000.0) return fail("click_hold_max_ms must be <= 5000");
     if (path_base_ms < 0.0 || path_fitts_ms < 0.0 || path_wobble_px < 0.0)
         return fail("path settings must be >= 0");
     if (max_loop_iterations <= 0) return fail("max_loop_iterations must be > 0");

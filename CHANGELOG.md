@@ -4,6 +4,82 @@ Version numbers follow the usual `major.minor.patch` reading: patch releases fix
 things, minor releases add things, and 1.0 is the first release I'm willing to
 call finished.
 
+## 1.33.0
+
+- **Injected events carry the extra info a device leaves.** `SendInput` writes
+  zero into `dwExtraInfo`. Every mouse event now carries
+  `0xFF515700`, the value a hardware mouse leaves, and every key event carries
+  its scan code in the high word the way a real keyboard does. The two event
+  batch in `clickLeft` and its release retry stamp themselves as well, since
+  they go straight to `SendInput` and never pass through `sendOne`. This is not
+  the injected flag: `LLMHF_INJECTED` still marks the packet, and only a sender
+  below user mode clears it.
+- **Delays no longer read as a loop.** The minimum inter-packet delay was drawn
+  uniformly from 15 to 20 ms, so every gap sat the same distance from the last
+  one, which is the shape a loop produces. It is now drawn from a Beta(2, 5)
+  over the same bounds: 15 ms stays the floor, 20 ms stays the ceiling, and
+  most of the mass sits near the floor with a tail toward the top, which is how
+  human gaps fall.
+- **Path steps drift.** A generated path hands out one delay per step, so a
+  whole move put its packets on an interval flat to the millisecond, and the
+  fine timer held for the length of a move made it flat to a few microseconds.
+  `moveAlongPath` scales each step by 0.82 to 1.22, which keeps the curve and
+  the arrival point and scatters the gaps the way a mouse polling off a fixed
+  rate does. A move now lands a few percent longer or shorter than it planned.
+- **A click holds the button.** A humanized click sent its press and its release
+  in one batch, so the two events carried the same timestamp and the button was
+  down for zero milliseconds, which is a shape no hand makes. The click now
+  presses, holds, and releases, with the same retry on a release that doesn't
+  confirm. The hold is `click_hold_min_ms` and `click_hold_max_ms` in the
+  profile (35 and 110 by default, two sliders in Settings) and goes through the
+  profile's own hold sampling.
+- **The editor can find and replace.** There was no search at all, so a 500
+  line script was navigated by scrolling. Ctrl+F opens a row under the toolbar:
+  a search box, Next and Prev (F3 and Shift+F3), a case switch, a replacement
+  box, Replace and All. A hit is selected in the field and scrolled into view,
+  wrapping at the end, and a replace is one step in the undo history.
+- **An unsaved script survives a crash.** The editor writes the text it already
+  autosaves a `.autosave` file beside the macro every five seconds while it is
+  dirty, and the next open offers it if it is newer than what is on disk. Saving
+  deletes it, so a clean file never carries a stale copy.
+- **A batch run.** File > Run a set of macros ticks macros in a list and runs
+  them one after another on one worker, logging each start and which ones
+  failed, instead of starting each by hand.
+- **A delete can be taken back.** The macro list keeps the text of the last
+  deleted file, and File > Undo delete writes it back. A stray click on a small
+  row no longer costs the macro.
+- **The path preview shows speed.** The plot drew the curve and the handles but
+  not how fast each step goes, so the jerk, ease and asymmetric settings were
+  invisible until a run. A bar per step under the curve is that speed, and the
+  curve sliders no longer need a run to compare.
+- **The debugger lists numbers.** The panel showed point variables only, so a
+  counter could be watched through `Log` and nothing else. Both kinds are
+  listed now.
+- **A move keeps its fraction.** Each relative step was rounded to whole pixels
+  and dropped when both deltas came out zero, so a slow move sent nothing at
+  all and slid off the curve it planned. The leftover is carried into the next
+  step.
+- **One timer tick for the whole run.** The 1 ms timer was held only while a
+  move ran, so a `Wait` between two moves was anywhere from the number asked to
+  15 ms longer, and the gap between packets switched shape halfway through a
+  macro. The run holds it from start to finish.
+- **A picture can be found without guessing the scale.** `scale_span=` walks
+  outwards from `scale` in steps of 2, so a display at 125% or 150% no longer
+  needs the exact percentage typed into the script. `CountImage` ignores the
+  span, because a copy has only one size.
+- **Interception moves on every monitor.** Its normalised range covers the
+  primary screen only, so a move to a second monitor fell back to a `SendInput`
+  absolute packet. It goes out relative through the same device now.
+- **The test for the backend fallback runs in a sandbox.** A machine with the
+  Interception driver installed had its `interception.dll` in the build folder,
+  so the check that `auto` falls back found a driver and failed for the wrong
+  reason. The test binary is copied into its own folder and run from there.
+- **The window stopped naming the build.** The title carried the version number,
+  and the window class, the grab overlay's class and the single instance mutex
+  were the product name in plain text, which is a fingerprint on any machine
+  that looks. The titles read `Undek Macro` and the classes are generic, so the
+  running version no longer announces itself outside the About box.
+
 ## 1.32.0
 
 - **Ctrl+Z works in the script editor.** The text field had the small undo a

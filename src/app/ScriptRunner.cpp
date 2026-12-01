@@ -1,6 +1,7 @@
 #include "app/ScriptRunner.h"
 
 #include "app/AppPaths.h"
+#include "core/FineTimer.h"
 #include "core/HumanizationProfile.h"
 #include "core/RunSlot.h"
 #include "input/InputBackendFactory.h"
@@ -53,6 +54,9 @@ int ScriptRunner::runSource(const std::string& source, const std::string& profil
     struct RunRelease {
         ~RunRelease() { runs::end(); }
     } run_release;
+    // One tick for the whole run: a Sleep between two moves is otherwise
+    // anywhere up to 15.6 ms longer than asked, and the gap histogram shows it.
+    const FineTimer fine_timer;
 
     HumanizationProfile profile = HumanizationProfile::defaults();
     if (!HumanizationProfile::loadFromFile(profile_path, profile)) {

@@ -34,6 +34,7 @@ public:
         int current_line = 0;
         std::string current_stmt;
         std::vector<std::pair<std::string, Vec2>> vars;
+        std::vector<std::pair<std::string, double>> numbers;
         std::vector<std::string> held_inputs;
         int loop_iteration = 0;
     };
@@ -45,6 +46,7 @@ public:
     // Called before each statement executes. Blocks while paused;
     // throws cancel::Cancelled when stopped.
     void onStatement(const Stmt& stmt, const std::unordered_map<std::string, Vec2>& vars,
+                     const std::unordered_map<std::string, double>& numbers,
                      const std::set<std::string>& held_keys,
                      const std::set<std::string>& held_buttons, int loop_iteration);
     void finish();

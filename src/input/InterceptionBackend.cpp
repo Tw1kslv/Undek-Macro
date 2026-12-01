@@ -262,9 +262,6 @@ InputResult InterceptionBackend::moveRelative(int dx, int dy) {
 
 InputResult InterceptionBackend::moveAbsolute(int x, int y) {
 #ifdef _WIN32
-    // The driver only understands one normalised range, which is the primary
-    // monitor. Anything on another monitor goes through SendInput instead of
-    // landing in the wrong place.
     const int screen_w = GetSystemMetrics(SM_CXSCREEN);
     const int screen_h = GetSystemMetrics(SM_CYSCREEN);
     const int sw = (screen_w > 1) ? screen_w - 1 : 1;
@@ -275,6 +272,14 @@ InputResult InterceptionBackend::moveAbsolute(int x, int y) {
         const LONG ny = static_cast<LONG>((y * 65535) / sh);
         if (sendMouse(0, kMouseMoveAbsolute, nx, ny)) return InputResult::success();
     }
+    // Off the primary monitor the driver's normalised range doesn't apply, so the
+    // step goes out relative through the same device instead of as a SendInput
+    // absolute packet.
+    const Vec2 cur = fallback_.cursorPosition();
+    const int dx = static_cast<int>(std::lround(x - cur.x));
+    const int dy = static_cast<int>(std::lround(y - cur.y));
+    if (dx == 0 && dy == 0) return InputResult::success();
+    if (sendMouse(0, kMouseMoveRelative, dx, dy)) return InputResult::success();
 #endif
     return fallback_.moveAbsolute(x, y);
 }

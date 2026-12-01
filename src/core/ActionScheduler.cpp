@@ -1,13 +1,13 @@
 #include "core/ActionScheduler.h"
 
 #include "core/Cancel.h"
+#include "core/FineTimer.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <mmsystem.h>
 #else
 #include <chrono>
 #include <thread>
@@ -15,32 +15,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <stdexcept>
 
 namespace undek {
 
 namespace {
-
-// Sleep rounds up to the system timer tick, and Windows leaves that at 15.6 ms
-// unless the process asks for finer. A path step is due every four milliseconds
-// or so, which would leave in fifteen: the cursor moves in visible jumps and a
-// half second move takes two and a half. The finer tick is held for the length
-// of one move, which is the only place the coarse one shows.
-class FineTimer {
-public:
-    FineTimer() {
-#ifdef _WIN32
-        timeBeginPeriod(1);
-#endif
-    }
-    ~FineTimer() {
-#ifdef _WIN32
-        timeEndPeriod(1);
-#endif
-    }
-    FineTimer(const FineTimer&) = delete;
-    FineTimer& operator=(const FineTimer&) = delete;
-};
 
 } // namespace
 
@@ -107,6 +87,12 @@ void ActionScheduler::sleepMs(double raw_ms) {
 bool ActionScheduler::moveAlongPath(const std::vector<PathStep>& steps, bool use_relative) {
     const FineTimer fine_timer;
     (void)fine_timer;
+    // A real poll drifts by a couple of milliseconds. A flat grid is a loop.
+    std::uniform_real_distribution<double> step_drift(0.82, 1.22);
+    // Rounding each step to whole pixels drops the fraction, so a slow move
+    // sends nothing at all and drifts off its curve. The leftover is carried.
+    double carry_x = 0.0;
+    double carry_y = 0.0;
     for (const auto& step : steps) {
         // Second line of defence: a path that wandered off the coordinate range
         // would be rounded into an integer that can't hold it.
@@ -114,8 +100,12 @@ bool ActionScheduler::moveAlongPath(const std::vector<PathStep>& steps, bool use
 
         if (use_relative) {
             const Vec2 cur = backend_.cursorPosition();
-            const int dx = static_cast<int>(std::lround(step.position.x - cur.x));
-            const int dy = static_cast<int>(std::lround(step.position.y - cur.y));
+            const double want_x = step.position.x - cur.x + carry_x;
+            const double want_y = step.position.y - cur.y + carry_y;
+            const int dx = static_cast<int>(std::lround(want_x));
+            const int dy = static_cast<int>(std::lround(want_y));
+            carry_x = want_x - dx;
+            carry_y = want_y - dy;
             if (dx != 0 || dy != 0) {
                 const InputResult moved = backend_.moveRelative(dx, dy);
                 if (!moved.ok) {
@@ -132,7 +122,7 @@ bool ActionScheduler::moveAlongPath(const std::vector<PathStep>& steps, bool use
                 return false;
             }
         }
-        sleepMs(step.delay_ms);
+        sleepMs(step.delay_ms * step_drift(rng_.rng()));
     }
     return true;
 }
@@ -157,12 +147,20 @@ ActionScheduler::ClickOutcome ActionScheduler::clickAt(const Vec2& target, doubl
     // Fitts term plans for instead of the profile's stand-in.
     if (!moveToHumanized(point, radius)) return ClickOutcome::MoveFailed;
     sleepMs(rng_.sampleDelayMs(8.0, 3.0, true));
-    const InputResult clicked = backend_.clickLeft();
+    const InputResult down = backend_.mouseDown("left");
+    if (!down.ok) {
+        if (down.maybe_down && uncertain_press_) uncertain_press_("left");
+        report(down, "click");
+        return ClickOutcome::ClickFailed;
+    }
+    // One batch for the press and the release carries no hold at all.
+    sleepMs(rng_.sampleHoldMs(click_hold_min_ms_, click_hold_max_ms_, true));
+    const InputResult up = releaseWithRetry(backend_, true, "left");
     // Told before the failure is reported: stopping the macro throws, and by
     // then the caller needs the button on its cleanup list already.
-    if (clicked.maybe_down && uncertain_press_) uncertain_press_("left");
-    report(clicked, "click");
-    return clicked.ok ? ClickOutcome::Ok : ClickOutcome::ClickFailed;
+    if (!up.ok && uncertain_press_) uncertain_press_("left");
+    report(up, "click");
+    return up.ok ? ClickOutcome::Ok : ClickOutcome::ClickFailed;
 }
 
 void ActionScheduler::pressKey(const std::string& key, double hold_min_ms, double hold_max_ms,

@@ -53,6 +53,7 @@ private:
 
     SearchArea parseRegionArg();
     int parseImageScale();
+    int parseImageScaleSpan();
     int parseImageIndex();
     unsigned int parseImageIgnore();
     unsigned int expectColor(const char* msg);

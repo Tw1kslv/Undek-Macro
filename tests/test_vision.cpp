@@ -317,6 +317,21 @@ int main() {
         check(hit && hit->x == 30 && hit->y == 20, "scale=200 finds the doubled picture");
         check(hit && hit->width == 8 && hit->height == 6,
               "the match is the size that was found, not the file's size");
+
+        // A span walks outwards from the requested scale, which is the 125% case.
+        undek::MatchOptions guessed;
+        guessed.scale_percent = 150;
+        guessed.scale_span_percent = 100;
+        const auto walked = undek::findImage(screen, small, 0, nullptr, true, {}, 1, guessed);
+        check(walked && walked->x == 30 && walked->y == 20,
+              "scale_span walks out to the scale the picture is actually at");
+
+        undek::MatchOptions exact_first;
+        exact_first.scale_percent = 200;
+        exact_first.scale_span_percent = 100;
+        const auto exact = undek::findImage(screen, small, 0, nullptr, true, {}, 1, exact_first);
+        check(exact && exact->x == 30 && exact->y == 20,
+              "the requested scale is tried before the span is walked");
     }
 
     // The ignore colour makes the pixels it covers holes in the template, so an

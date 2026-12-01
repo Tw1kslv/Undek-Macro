@@ -28,9 +28,10 @@ double finite(double value) {
 
 // The picture arguments a condition and a FindImage variable share. Kept in one
 // place so the two can't drift apart as more of them are added.
-MatchOptions imageOptions(int scale, bool ignore_set, unsigned int ignore) {
+MatchOptions imageOptions(int scale, int scale_span, bool ignore_set, unsigned int ignore) {
     MatchOptions options;
     options.scale_percent = scale;
+    options.scale_span_percent = scale_span;
     options.ignore_set = ignore_set;
     options.ignore_color = ignore;
     return options;
@@ -56,6 +57,7 @@ Vm::Vm(const Program& program, HumanizationProfile profile, IInputBackend& backe
         return ScreenGrab::capture(area, out, error);
     }) {
     FileLog::setEnabled(profile_.log_to_file);
+    scheduler_.setClickHold(profile_.click_hold_min_ms, profile_.click_hold_max_ms);
     // Humanized moves, clicks and holds send input through the scheduler, so it
     // needs to report failures too instead of just doing them quietly.
     scheduler_.setInputReporter(
@@ -355,7 +357,8 @@ bool Vm::evalCondition(const Condition& cond, bool quiet) {
         SearchReport report;
         const auto found =
             findOnScreen(cond.image_path, cond.tolerance,
-                         imageOptions(cond.image_scale, cond.image_ignore_set, cond.image_ignore),
+                         imageOptions(cond.image_scale, cond.image_scale_span, cond.image_ignore_set,
+                                      cond.image_ignore),
                          cond.region, error, true, 1, &report);
         result = found.has_value();
         if (found) {
@@ -488,7 +491,7 @@ void Vm::releaseHeldInputs() {
 
 void Vm::execute(const Stmt& stmt) {
     if (dbg_) {
-        dbg_->onStatement(stmt, vars_, held_keys_, held_buttons_, loop_iteration_);
+        dbg_->onStatement(stmt, vars_, num_vars_, held_keys_, held_buttons_, loop_iteration_);
     }
     checkLimits();
     switch (stmt.kind) {
@@ -510,7 +513,8 @@ void Vm::execute(const Stmt& stmt) {
                 std::string error;
                 int count = 0;
                 if (!countOnScreen(v.image_path, v.image_tolerance,
-                                   imageOptions(v.image_scale, v.image_ignore_set, v.image_ignore),
+                                   imageOptions(v.image_scale, 0, v.image_ignore_set,
+                                                v.image_ignore),
                                    v.image_region, error, count)) {
                     throw std::runtime_error("CountImage: " + error + " (" + v.image_path + ")");
                 }
@@ -523,7 +527,8 @@ void Vm::execute(const Stmt& stmt) {
                 SearchReport report;
                 const auto found =
                     findOnScreen(v.image_path, v.image_tolerance,
-                                 imageOptions(v.image_scale, v.image_ignore_set, v.image_ignore),
+                                 imageOptions(v.image_scale, v.image_scale_span, v.image_ignore_set,
+                                              v.image_ignore),
                                  v.image_region, error, false, v.image_index, &report);
                 if (!found) {
                     throw std::runtime_error("FindImage: " + error + " (" + v.image_path + ")");

@@ -52,6 +52,21 @@ std::vector<unsigned int> utf8CodePoints(const std::string& s) {
     return out;
 }
 
+// What a device leaves in GetMessageExtraInfo. SendInput leaves zero, which is
+// the cheapest injected test there is. This does not clear LLMHF_INJECTED.
+constexpr ULONG_PTR kHardwareMouseExtra = 0xFF515700;
+
+void stampExtraInfo(INPUT& in) {
+    if (in.type == INPUT_MOUSE) {
+        in.mi.dwExtraInfo = kHardwareMouseExtra;
+    } else if (in.type == INPUT_KEYBOARD) {
+        WORD scan = in.ki.wScan;
+        if (scan == 0 && in.ki.wVk != 0)
+            scan = static_cast<WORD>(MapVirtualKeyA(in.ki.wVk, MAPVK_VK_TO_VSC));
+        in.ki.dwExtraInfo = static_cast<ULONG_PTR>(scan) << 16;
+    }
+}
+
 } // namespace
 
 namespace undek {
@@ -63,6 +78,7 @@ Vec2 Win32SendInputBackend::cursorPosition() const {
 }
 
 InputResult Win32SendInputBackend::sendOne(INPUT& in, const char* what) {
+    stampExtraInfo(in);
     if (SendInput(1, &in, sizeof(INPUT)) == 1) return InputResult::success();
     return InputResult::fail(std::string(what) + " was blocked (error " +
                              std::to_string(GetLastError()) + ")");
@@ -160,6 +176,8 @@ InputResult Win32SendInputBackend::clickLeft() {
     up.type = INPUT_MOUSE;
     up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
     INPUT seq[2] = {down, up};
+    stampExtraInfo(seq[0]);
+    stampExtraInfo(seq[1]);
     const UINT sent = SendInput(2, seq, sizeof(INPUT));
     if (sent == 2) return InputResult::success();
 
@@ -168,6 +186,7 @@ InputResult Win32SendInputBackend::clickLeft() {
         // The press landed and the release didn't, so try once more to let go
         // of the button before telling anyone about it.
         INPUT up_only[1] = {up};
+        stampExtraInfo(up_only[0]);
         const UINT released = SendInput(1, up_only, sizeof(INPUT));
         if (released == 1) {
             why += " (released the button again)";

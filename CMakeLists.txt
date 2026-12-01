@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(UndekMacro VERSION 1.32.0 LANGUAGES CXX)
+project(UndekMacro VERSION 1.33.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -223,7 +223,14 @@ if(UNDEK_BUILD_TESTS)
 
     add_test(NAME gaussian COMMAND test_gaussian)
     add_test(NAME bezier COMMAND test_bezier)
-    add_test(NAME script COMMAND test_script)
+    # The backend fallback check expects no driver beside the binary, and a
+    # desktop with Interception installed has one in build/Release. The test
+    # runs from a copy in its own folder so the machine can't change the answer.
+    add_custom_command(TARGET test_script POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/sandbox
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:test_script>
+                ${CMAKE_BINARY_DIR}/sandbox/)
+    add_test(NAME script COMMAND ${CMAKE_BINARY_DIR}/sandbox/$<TARGET_FILE_NAME:test_script>)
     add_test(NAME vision COMMAND test_vision)
     add_test(NAME robustness COMMAND test_robustness)
     add_test(NAME functions COMMAND test_functions)

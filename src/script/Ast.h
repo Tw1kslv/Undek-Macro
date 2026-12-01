@@ -74,6 +74,7 @@ struct VarAssignStmt : Stmt {
     int image_tolerance = 0;
     SearchArea image_region;
     int image_scale = 100;
+    int image_scale_span = 0;
     bool image_ignore_set = false;
     unsigned int image_ignore = 0;
     int image_index = 1;
@@ -191,6 +192,7 @@ struct Condition {
     std::string image_path;
     SearchArea region;
     int image_scale = 100;
+    int image_scale_span = 0;
     bool image_ignore_set = false;
     unsigned int image_ignore = 0;
     bool negate = false;

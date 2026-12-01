@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <random>
 
 namespace undek {
 namespace {
@@ -59,9 +60,23 @@ void ThrottledInputBackend::sleepForMs(double ms) const {
 #endif
 }
 
+// Beta(2, 5) over the same bounds. Right skewed like a person, not flat like a
+// loop that sleeps the same amount every time.
+double samplePacketGap(double min_ms, double jitter_ms, std::mt19937& rng) {
+    if (jitter_ms <= 0.0) return min_ms;
+    std::gamma_distribution<double> shape_a(2.0), shape_b(5.0);
+    const double a = shape_a(rng);
+    const double b = shape_b(rng);
+    const double fraction = (a + b > 0.0) ? a / (a + b) : 0.3;
+    return min_ms + jitter_ms * fraction;
+}
+
+double ThrottledInputBackend::sampleGap() {
+    return samplePacketGap(min_gap_ms_, jitter_ms_, rng_);
+}
+
 void ThrottledInputBackend::gate() {
-    std::uniform_real_distribution<double> gap_dist(min_gap_ms_, min_gap_ms_ + jitter_ms_);
-    const double gap = gap_dist(rng_);
+    const double gap = sampleGap();
 
     auto& g = sharedGate();
     std::lock_guard<std::mutex> lock(g.mutex);

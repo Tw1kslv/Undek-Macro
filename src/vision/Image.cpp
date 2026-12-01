@@ -682,6 +682,25 @@ std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame
                                     bool count_only) {
     if (!haystack.valid() || !needle.valid()) return std::nullopt;
 
+    // The requested scale is tried first, then the span is walked outwards, so a
+    // display at 125% doesn't need the percentage guessed exactly.
+    if (!count_only && options.scale_span_percent > 0) {
+        const int span = (std::min)(options.scale_span_percent, 100);
+        for (int offset = 0; offset <= span; offset += 2) {
+            for (int sign = (offset == 0 ? 1 : -1); sign <= 1; sign += 2) {
+                const int scale = options.scale_percent + sign * offset;
+                if (scale < 25 || scale > 400) continue;
+                MatchOptions one = options;
+                one.scale_percent = scale;
+                one.scale_span_percent = 0;
+                auto hit = findImage(haystack, needle, tolerance, checkpoint, first_match, area,
+                                     index, one, offset == 0 ? report : nullptr, false);
+                if (hit) return hit;
+            }
+        }
+        return std::nullopt;
+    }
+
     // A scaled template is made here, from the picture the caller loaded, so the
     // file is still read once per run whatever scale the script asks for.
     const ImageFrame scaled =

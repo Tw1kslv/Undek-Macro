@@ -413,6 +413,12 @@ std::unique_ptr<Stmt> Parser::varStatement() {
                 stmt->image_region = parseRegionArg();
             } else if (key == "scale") {
                 stmt->image_scale = parseImageScale();
+            } else if (key == "scale_span") {
+                if (stmt->is_count) {
+                    throw std::runtime_error(
+                        lineErr("CountImage counts copies at one size, so it takes no scale_span"));
+                }
+                stmt->image_scale_span = parseImageScaleSpan();
             } else if (key == "ignore") {
                 stmt->image_ignore = parseImageIgnore();
                 stmt->image_ignore_set = true;
@@ -720,6 +726,14 @@ int Parser::parseImageScale() {
     return static_cast<int>(std::lround(pct));
 }
 
+int Parser::parseImageScaleSpan() {
+    const double pct = expectNumber("scale_span expects a percentage");
+    if (pct < 0.0 || pct > 100.0) {
+        throw std::runtime_error(lineErr("scale_span must be between 0 and 100"));
+    }
+    return static_cast<int>(std::lround(pct));
+}
+
 int Parser::parseImageIndex() {
     const double n = expectNumber("index expects a number");
     // The cap keeps a script from asking for the thousandth match on a desktop
@@ -782,6 +796,8 @@ Condition Parser::condition() {
                 c.region = parseRegionArg();
             } else if (key == "scale") {
                 c.image_scale = parseImageScale();
+            } else if (key == "scale_span") {
+                c.image_scale_span = parseImageScaleSpan();
             } else if (key == "ignore") {
                 c.image_ignore = parseImageIgnore();
                 c.image_ignore_set = true;

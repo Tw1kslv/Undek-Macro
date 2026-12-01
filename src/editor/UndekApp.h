@@ -114,6 +114,12 @@ private:
     void insertRecordedScript();
     void insertBuilderScript();
     void recordScriptEdit(bool typing);
+    void findNext(bool backwards = false);
+    void replaceMatch();
+    void replaceAllMatches();
+    void autosaveTick();
+    void runBatch(std::vector<std::string> path_list);
+    void renderBatchWindow();
     void undoScriptEdit();
     void redoScriptEdit();
     void applyScriptText();
@@ -137,6 +143,8 @@ private:
     // What is on disk, so undoing back to the saved text stops asking to save.
     std::string saved_source_;
     std::string del_confirm_name_;
+    std::string deleted_path_;
+    std::string deleted_source_;
     std::string status_msg_;
     std::string timing_preview_;
     char new_name_buf_[128] = "new_macro";
@@ -150,6 +158,17 @@ private:
     char picker_hk_buf_[64]{};
     char pause_hk_buf_[64]{};
     char grab_hk_buf_[64]{};
+    char find_buf_[128]{};
+    char replace_buf_[128]{};
+    bool show_find_ = false;
+    bool find_case_ = false;
+    int find_start_ = -1;
+    // A range the field should select on its next callback: a find hit.
+    int select_start_ = -1;
+    int select_end_ = -1;
+    std::chrono::steady_clock::time_point autosave_at_{};
+    bool show_batch_ = false;
+    std::vector<char> batch_pick_;
     char req_win_buf_[128]{};
     char backend_buf_[32]{};
     char rule_win_buf_[128] = "Minecraft";

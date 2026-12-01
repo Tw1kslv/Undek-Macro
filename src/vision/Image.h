@@ -100,6 +100,9 @@ struct MatchOptions {
     // 100 compares the template as it is. Anything else resamples it first, so
     // a picture cropped at 100% still matches on a 125% display.
     int scale_percent = 100;
+    // How far either side of scale_percent to look, in steps of 2. Zero compares
+    // the one scale. Counting ignores the span: a copy only has one size.
+    int scale_span_percent = 0;
     // A colour in the template that means "whatever is here". Those pixels are
     // not compared and not used as anchor points, so a crop with its background
     // flood filled with this colour matches over an animation or a tooltip.

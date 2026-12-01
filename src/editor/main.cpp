@@ -487,13 +487,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     const HICON app_icon = undek::editor::loadAppIcon();
     WNDCLASSEX wc{sizeof(WNDCLASSEX),       CS_CLASSDC, WndProc, 0L,      0L,
                   GetModuleHandle(nullptr), app_icon,   nullptr, nullptr, nullptr,
-                  _T("UndekMacro"),         app_icon};
+                  _T("AppShell"),           app_icon};
     RegisterClassEx(&wc);
     // Frameless: the caption is drawn in ImGui, in the menu bar. A popup with a
     // thick frame instead of a caption keeps the resize border, the snap
     // behaviour and the drop shadow, and WS_EX_APPWINDOW keeps it on the
     // taskbar, which an unowned popup would otherwise not promise.
-    g_hwnd = CreateWindowEx(WS_EX_APPWINDOW, wc.lpszClassName, _T("Undek Macro v" UNDEK_VERSION),
+    g_hwnd = CreateWindowEx(WS_EX_APPWINDOW, wc.lpszClassName, _T("Undek Macro"),
                             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, 80, 80,
                             1280, 720, nullptr, nullptr, wc.hInstance, nullptr);
     if (g_hwnd) {

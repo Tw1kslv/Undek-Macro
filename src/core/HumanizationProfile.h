@@ -91,6 +91,10 @@ struct HumanizationProfile {
     bool min_packet_delay_enabled = true;
     double min_packet_delay_ms = 15.0;
 
+    // How long a click keeps the button down between its press and its release.
+    double click_hold_min_ms = 35.0;
+    double click_hold_max_ms = 110.0;
+
     // The humanized delay between a press and its release can sample far below
     // the time the script asked for, and a press shorter than a frame is one the
     // target may not notice at all. Holds never come out shorter than this.

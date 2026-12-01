@@ -135,6 +135,7 @@ DebugController::DebugController(bool pause_on_entry) :
 
 void DebugController::onStatement(const Stmt& stmt,
                                   const std::unordered_map<std::string, Vec2>& vars,
+                                  const std::unordered_map<std::string, double>& numbers,
                                   const std::set<std::string>& held_keys,
                                   const std::set<std::string>& held_buttons, int loop_iteration) {
     std::unique_lock<std::mutex> lock(mtx_);
@@ -158,6 +159,7 @@ void DebugController::onStatement(const Stmt& stmt,
         snap_.current_line = stmt.line;
         snap_.current_stmt = describeStmt(stmt);
         snap_.vars.assign(vars.begin(), vars.end());
+        snap_.numbers.assign(numbers.begin(), numbers.end());
         snap_.held_inputs.assign(held_keys.begin(), held_keys.end());
         snap_.held_inputs.insert(snap_.held_inputs.end(), held_buttons.begin(), held_buttons.end());
         snap_.loop_iteration = loop_iteration;

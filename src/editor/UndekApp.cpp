@@ -40,6 +40,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <set>
@@ -625,8 +626,17 @@ void UndekApp::loadScript(const std::string& path) {
     script_path_ = path;
     script_source_ = script::readFile(AppPaths::resolve(path));
     saved_source_ = script_source_;
+    const std::string autosave = AppPaths::resolve(path) + ".autosave";
+    std::error_code ec;
+    if (std::filesystem::exists(autosave, ec)) {
+        const std::string kept = script::readFile(autosave);
+        if (!kept.empty() && kept != script_source_) {
+            script_source_ = kept;
+            setStatus("Recovered unsaved changes from the autosave");
+        }
+    }
     resetHistory();
-    dirty_ = false;
+    dirty_ = script_source_ != saved_source_;
     error_line_ = -1;
     debug_line_ = -1;
     breakpoints_.clear();
@@ -664,6 +674,8 @@ bool UndekApp::saveCurrentScript() {
     }
     saved_source_ = script_source_;
     dirty_ = false;
+    std::error_code ec;
+    std::filesystem::remove(AppPaths::resolve(script_path_) + ".autosave", ec);
     library_.refresh();
     setStatus("Saved " + script_path_);
     return true;
@@ -742,16 +754,228 @@ void UndekApp::goToSourceLine(int line) {
 
 int UndekApp::sourceInputCallback(ImGuiInputTextCallbackData* data) {
     auto* app = static_cast<UndekApp*>(data->UserData);
-    if (!app || data->EventFlag != ImGuiInputTextFlags_CallbackAlways || app->goto_line_ <= 0)
-        return 0;
+    if (!app || data->EventFlag != ImGuiInputTextFlags_CallbackAlways) return 0;
     // Only walks the text as far as the line asked for, and the field's own
     // scroll follows the caret from here.
-    const int pos = lineStartOffset(data->Buf, data->BufTextLen, app->goto_line_);
-    data->CursorPos = pos;
-    data->SelectionStart = pos;
-    data->SelectionEnd = pos;
-    app->goto_line_ = 0;
+    if (app->goto_line_ > 0) {
+        const int pos = lineStartOffset(data->Buf, data->BufTextLen, app->goto_line_);
+        data->CursorPos = pos;
+        data->SelectionStart = pos;
+        data->SelectionEnd = pos;
+        app->goto_line_ = 0;
+    }
+    if (app->select_start_ >= 0) {
+        const int from = std::clamp(app->select_start_, 0, data->BufTextLen);
+        const int to = std::clamp(app->select_end_, from, data->BufTextLen);
+        data->SelectionStart = from;
+        data->SelectionEnd = to;
+        data->CursorPos = to;
+        app->select_start_ = app->select_end_ = -1;
+    }
     return 0;
+}
+
+namespace {
+// Byte-wise lowercase, which is all a search box needs and cheap on a script.
+std::string foldAscii(const std::string& text) {
+    std::string out = text;
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+} // namespace
+
+void UndekApp::findNext(bool backwards) {
+    const std::string needle = foldAscii(find_buf_);
+    if (needle.empty()) {
+        setStatus("Type something to find");
+        return;
+    }
+    const std::string hay = find_case_ ? script_source_ : foldAscii(script_source_);
+    int hit = -1;
+    if (!backwards) {
+        const size_t from = find_start_ >= 0 ? static_cast<size_t>(find_start_ + 1) : 0;
+        size_t pos = hay.find(needle, from);
+        if (pos == std::string::npos) pos = hay.find(needle);
+        if (pos != std::string::npos) hit = static_cast<int>(pos);
+    } else {
+        const size_t before = find_start_ > 0 ? static_cast<size_t>(find_start_ - 1) : hay.size();
+        size_t pos = hay.rfind(needle, before);
+        if (pos == std::string::npos) pos = hay.rfind(needle);
+        if (pos != std::string::npos) hit = static_cast<int>(pos);
+    }
+    if (hit < 0) {
+        setStatus("Not found: " + std::string(find_buf_));
+        return;
+    }
+    find_start_ = hit;
+    select_start_ = hit;
+    select_end_ = hit + static_cast<int>(needle.size());
+    focus_source_ = true;
+    setStatus("Found \"" + std::string(find_buf_) + "\"");
+}
+
+void UndekApp::replaceMatch() {
+    const bool have_hit = select_start_ >= 0 && select_end_ > select_start_ &&
+                          select_end_ <= static_cast<int>(script_source_.size());
+    if (!have_hit) {
+        findNext();
+        return;
+    }
+    const std::string found = script_source_.substr(select_start_, select_end_ - select_start_);
+    const bool still_matches =
+        find_case_ ? found == find_buf_ : foldAscii(found) == foldAscii(find_buf_);
+    if (!still_matches) {
+        findNext();
+        return;
+    }
+    const int at = select_start_;
+    recordScriptEdit(false);
+    script_source_.replace(static_cast<size_t>(at), found.size(), replace_buf_);
+    find_start_ = at + static_cast<int>(std::strlen(replace_buf_));
+    select_start_ = at;
+    select_end_ = find_start_;
+    applyScriptText();
+    setStatus("Replaced one match");
+}
+
+void UndekApp::replaceAllMatches() {
+    const std::string needle = foldAscii(find_buf_);
+    if (needle.empty()) {
+        setStatus("Type something to find");
+        return;
+    }
+    const std::string hay = find_case_ ? script_source_ : foldAscii(script_source_);
+    std::string out;
+    size_t pos = 0;
+    int count = 0;
+    for (;;) {
+        const size_t hit = hay.find(needle, pos);
+        if (hit == std::string::npos) break;
+        out.append(script_source_, pos, hit - pos);
+        out.append(replace_buf_);
+        pos = hit + needle.size();
+        ++count;
+    }
+    if (count == 0) {
+        setStatus("Not found: " + std::string(find_buf_));
+        return;
+    }
+    out.append(script_source_, pos, std::string::npos);
+    recordScriptEdit(false);
+    script_source_ = out;
+    find_start_ = -1;
+    select_start_ = select_end_ = -1;
+    applyScriptText();
+    setStatus("Replaced " + std::to_string(count) + (count == 1 ? " match" : " matches"));
+}
+
+void UndekApp::autosaveTick() {
+    if (!dirty_ || script_path_.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - autosave_at_ < std::chrono::seconds(5)) return;
+    autosave_at_ = now;
+    std::ofstream out(AppPaths::resolve(script_path_) + ".autosave",
+                      std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    out << script_source_;
+}
+
+void UndekApp::runBatch(std::vector<std::string> path_list) {
+    if (path_list.empty()) return;
+    if (running_.load()) {
+        setStatus("A macro is already running - the batch was not started");
+        return;
+    }
+    // A run started by a hotkey or the CLI holds the slot without this editor
+    // having a worker for it.
+    if (runs::active()) {
+        setStatus("A macro is already running (" + runs::owner() +
+                  ") - the batch was not started");
+        return;
+    }
+    running_ = true;
+    const std::string prof =
+        AppPaths::resolve(hotkeys_.config().resolveProfileForWindow(profile_path_));
+    if (worker_.joinable()) worker_.join();
+    worker_ = std::thread([this, path_list, prof]() {
+        int failed = 0;
+        size_t done = 0;
+        for (const auto& path : path_list) {
+            const size_t left = path_list.size() - done;
+            if (runs::active()) {
+                appendLog("[BATCH] stopped: a macro is already running (" + runs::owner() + "), " +
+                              std::to_string(left) + " of the set was not run",
+                          true);
+                running_ = false;
+                return;
+            }
+            appendLog("[BATCH] " + path, false);
+            const std::string dir = std::filesystem::path(path).parent_path().string();
+            const std::string source = script::readFile(path);
+            if (source.empty()) {
+                ++failed;
+                ++done;
+                appendLog("[BATCH] failed: " + path + " (empty or unreadable)", false);
+                continue;
+            }
+            std::string err;
+            const int code =
+                ScriptRunner::runSource(source, prof, false, &err,
+                                        [this](const std::string& m) {
+                                            appendLog("  " + m, false);
+                                        },
+                                        nullptr, dir);
+            ++done;
+            if (code != 0) {
+                ++failed;
+                // The run slot being taken is a refusal, not a fault in the
+                // macro, so it stops the set and says which run holds it.
+                if (err.rfind("Another macro", 0) == 0) {
+                    appendLog("[BATCH] stopped: " + err + " - " + std::to_string(left) +
+                                  " of the set was not run",
+                              true);
+                    running_ = false;
+                    return;
+                }
+                appendLog("[BATCH] failed: " + path + " (" + err + ")", false);
+            }
+        }
+        appendLog("[BATCH] finished, " + std::to_string(failed) + " of " +
+                      std::to_string(path_list.size()) + " failed",
+                  true);
+        running_ = false;
+    });
+}
+
+void UndekApp::renderBatchWindow() {
+    if (!show_batch_) return;
+    ImGui::SetNextWindowSize(ImVec2(360, 420), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Run a set of macros", &show_batch_, ImGuiWindowFlags_NoCollapse)) {
+        ImGui::End();
+        return;
+    }
+    if (batch_pick_.size() != library_.entries().size())
+        batch_pick_.assign(library_.entries().size(), 0);
+    for (size_t i = 0; i < library_.entries().size(); ++i) {
+        bool on = batch_pick_[i] != 0;
+        if (ImGui::Checkbox(library_.entries()[i].name.c_str(), &on))
+            batch_pick_[i] = on ? 1 : 0;
+    }
+    if (ImGui::Button("Run these") && !running_.load()) {
+        std::vector<std::string> picked;
+        for (size_t i = 0; i < batch_pick_.size() && i < library_.entries().size(); ++i) {
+            if (batch_pick_[i]) picked.push_back(AppPaths::resolve(library_.entries()[i].path));
+        }
+        if (picked.empty())
+            setStatus("Nothing ticked for the batch run");
+        else
+            runBatch(picked);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Tick all")) std::fill(batch_pick_.begin(), batch_pick_.end(), 1);
+    ImGui::SameLine();
+    if (ImGui::Button("Tick none")) std::fill(batch_pick_.begin(), batch_pick_.end(), 0);
+    ImGui::End();
 }
 
 void UndekApp::runScript(bool dry_run) {
@@ -1000,6 +1224,10 @@ void UndekApp::completePendingAction() {
 void UndekApp::deleteMacro() {
     if (sel_macro_ < 0 || sel_macro_ >= static_cast<int>(library_.entries().size())) return;
     const std::string path = library_.entries()[sel_macro_].path;
+    // The file is gone after this call, so its text is kept until a later delete
+    // replaces it. That is what the Undo delete item restores.
+    deleted_path_ = path;
+    deleted_source_ = script::readFile(AppPaths::resolve(path));
     if (!library_.deleteMacro(path)) {
         setStatus("Failed to delete macro");
         return;
@@ -1410,6 +1638,16 @@ void UndekApp::renderMenuBar() {
 
             ImGui::Separator();
             if (ImGui::MenuItem("Refresh macro list")) library_.refresh();
+            if (ImGui::MenuItem("Run a set of macros...")) show_batch_ = true;
+            if (ImGui::MenuItem("Undo delete", nullptr, false, !deleted_source_.empty())) {
+                if (library_.save(deleted_path_, deleted_source_)) {
+                    setStatus("Restored " + deleted_path_);
+                    deleted_path_.clear();
+                    deleted_source_.clear();
+                } else {
+                    setStatus("Could not restore " + deleted_path_);
+                }
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Exit")) {
 #ifdef _WIN32
@@ -1928,6 +2166,33 @@ void UndekApp::renderEditor(float width, float height) {
     if (ImGui::Button("Clear Log")) clearLogs();
     ImGui::SetItemTooltip("Empties the Execution Log");
 
+    if (show_find_) {
+        ImGui::PushID("##find_row");
+        ImGui::SetNextItemWidth(170);
+        const bool enter =
+            ImGui::InputText("##find", find_buf_, sizeof(find_buf_),
+                             ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (ImGui::Button("Next") || enter) findNext(false);
+        ImGui::SameLine();
+        if (ImGui::Button("Prev")) findNext(true);
+        ImGui::SameLine();
+        ImGui::Checkbox("Aa", &find_case_);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(170);
+        ImGui::InputText("##replace", replace_buf_, sizeof(replace_buf_));
+        ImGui::SameLine();
+        if (ImGui::Button("Replace")) replaceMatch();
+        ImGui::SameLine();
+        if (ImGui::Button("All")) replaceAllMatches();
+        ImGui::SameLine();
+        if (ImGui::Button("x")) {
+            show_find_ = false;
+            find_start_ = select_start_ = select_end_ = -1;
+        }
+        ImGui::PopID();
+    }
+
     const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
     const float avail_y = ImGui::GetContentRegionAvail().y;
     const bool has_preview = show_preview_ && !preview_steps_.empty();
@@ -2190,6 +2455,28 @@ void UndekApp::renderEditor(float width, float height) {
                               IM_COL32(235, 110, 110, 255));
         draw->AddCircle(on_screen(preview_c1_), 3.5f, IM_COL32(230, 200, 110, 200));
         draw->AddCircle(on_screen(preview_c2_), 3.5f, IM_COL32(230, 200, 110, 200));
+
+        // Speed under the curve: a bar per step, px per ms, so the velocity
+        // profile the sliders pick is visible instead of implied.
+        double fastest = 0.0;
+        for (size_t i = 1; i < preview_steps_.size(); ++i) {
+            const double d = (preview_steps_[i].position - preview_steps_[i - 1].position).length();
+            const double ms = (std::max)(0.001, preview_steps_[i].delay_ms);
+            fastest = (std::max)(fastest, d / ms);
+        }
+        if (fastest > 0.0) {
+            const float base = origin.y + preview_h;
+            const float bar_w = w / static_cast<float>(preview_steps_.size());
+            for (size_t i = 1; i < preview_steps_.size(); ++i) {
+                const double d =
+                    (preview_steps_[i].position - preview_steps_[i - 1].position).length();
+                const double ms = (std::max)(0.001, preview_steps_[i].delay_ms);
+                const float hgt = static_cast<float>((d / ms) / fastest) * 16.0f;
+                const float x = origin.x + bar_w * static_cast<float>(i);
+                draw->AddLine(ImVec2(x, base), ImVec2(x, base - hgt),
+                              IM_COL32(120, 210, 255, 150), 1.0f);
+            }
+        }
 
         // The plot is one invisible button so the two handles can be pulled
         // about with the mouse. The curve above is the one drawn last frame, so
@@ -2583,11 +2870,14 @@ void UndekApp::renderDebuggerWindow() {
 
     ImGui::Separator();
     ImGui::Text("Variables");
-    if (snap.vars.empty()) {
+    if (snap.vars.empty() && snap.numbers.empty()) {
         ImGui::TextDisabled("(none)");
     } else {
         for (const auto& v : snap.vars) {
             ImGui::BulletText("%s = (%.1f, %.1f)", v.first.c_str(), v.second.x, v.second.y);
+        }
+        for (const auto& v : snap.numbers) {
+            ImGui::BulletText("%s = %g", v.first.c_str(), v.second);
         }
     }
 
@@ -2854,6 +3144,8 @@ void UndekApp::renderSettingsWindow() {
         ImGui::Checkbox("Min inter-packet delay", &p.min_packet_delay_enabled);
         slider("Packet gap min (ms)", p.min_packet_delay_ms, 0.0f, 100.0f, "%.0f");
         slider("Packet gap jitter (ms)", p.min_packet_delay_jitter_ms, 0.0f, 50.0f, "%.0f");
+        slider("Click hold min (ms)", p.click_hold_min_ms, 0.0f, 300.0f, "%.0f");
+        slider("Click hold max (ms)", p.click_hold_max_ms, 0.0f, 400.0f, "%.0f");
     }
 
     if (ImGui::CollapsingHeader("Safety limits")) {
@@ -3622,12 +3914,15 @@ void UndekApp::renderFrame() {
     ImGui::End();
     ImGui::PopStyleVar(2);
 
+    autosaveTick();
+
     renderHotkeysWindow();
     renderSettingsWindow();
     renderDebuggerWindow();
     renderRecorderWindow();
     renderRecorderOverlay();
     renderBuilderWindow();
+    renderBatchWindow();
     renderWelcomeWindow();
     renderAboutWindow();
     renderShortcutsWindow();
@@ -3638,6 +3933,11 @@ void UndekApp::renderFrame() {
     if (!dialog_open) {
         if (ImGui::IsKeyPressed(ImGuiKey_S, false) && ImGui::GetIO().KeyCtrl) saveCurrentScript();
         if (ImGui::IsKeyPressed(ImGuiKey_N, false) && ImGui::GetIO().KeyCtrl) requestNewMacro();
+        if (ImGui::IsKeyPressed(ImGuiKey_F, false) && ImGui::GetIO().KeyCtrl) show_find_ = true;
+        if (ImGui::IsKeyPressed(ImGuiKey_F3, false)) {
+            show_find_ = true;
+            findNext(ImGui::GetIO().KeyShift);
+        }
         // The script field has its own undo switched off, so these keys are free
         // for the script's history. Another text field keeps them.
         if (ImGui::GetIO().KeyCtrl && (source_focused_ || !ImGui::GetIO().WantTextInput)) {

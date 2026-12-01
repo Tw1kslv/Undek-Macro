@@ -140,14 +140,16 @@ point variable prints as `(x, y)`, which saves building the sentence in pieces.
   is given. This is the one to use when the pixel that matters isn't at a fixed
   coordinate, and it is what `FindColor` and `FindColorSpiral` are built on.
 - `ImageExists("file", tolerance=<0-255>, region=Rect(x, y, width,
-  height), scale=<25-400>, ignore=0xRRGGBB)` — a picture is somewhere on
+  height), scale=<25-400>, scale_span=<0-100>, ignore=0xRRGGBB)` — a picture is somewhere on
   screen. The file is a BMP, PNG or JPEG, decided by its bytes rather than by
   its extension, and a PNG with transparency is compared by its colour channels
   alone. Exact pixels unless a tolerance is given. A region limits the search
   to that rectangle in desktop coordinates, which is both faster and how you
   tell two identical icons apart. `scale` resamples the template before
   comparing, so a picture cropped at 100% still matches where the display draws
-  it at 125%. `ignore` names a colour that means "whatever is here": every
+  it at 125%. `scale_span` walks outwards from `scale` in steps of 2 up to that
+  many percent either way, so `scale=125, scale_span=10` covers 115 to 135 and
+  the percentage doesn't have to be guessed exactly. `ignore` names a colour that means "whatever is here": every
   template pixel of exactly that colour is skipped, so a crop whose background
   you flood filled with it matches over an animation. When a search finds
   nothing the log says where it got closest and the tolerance that spot would

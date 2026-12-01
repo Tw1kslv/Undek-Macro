@@ -33,7 +33,7 @@ void GrabOverlay::ensureWindow() {}
 
 namespace {
 
-constexpr wchar_t kOverlayClass[] = L"UndekGrabOverlay";
+constexpr wchar_t kOverlayClass[] = L"CaptureShell";
 // Windows 10 2004 and later keep a window with this affinity out of every screen
 // capture while it stays on the display. Older SDKs have no name for it.
 #ifndef WDA_EXCLUDEFROMCAPTURE
