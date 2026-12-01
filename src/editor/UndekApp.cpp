@@ -640,7 +640,9 @@ void UndekApp::loadScript(const std::string& path) {
         ec.clear();
         const auto saved_at = std::filesystem::last_write_time(AppPaths::resolve(path), ec);
         const bool have_saved_at = !ec;
-        if (have_kept_at && have_saved_at && kept_at > saved_at) {
+        // With no saved file to compare against, the autosave is the only copy of
+        // the work, so it comes back instead of being left behind.
+        if (have_kept_at && (!have_saved_at || kept_at > saved_at)) {
             std::string kept;
             // A failed read is not an empty one. Reading the autosave into a
             // string used to answer "" for both, so a locked or unreadable file
@@ -658,8 +660,7 @@ void UndekApp::loadScript(const std::string& path) {
     breakpoints_.clear();
     // The recovery notice outranks the plain "Loaded" line, which used to
     // replace it inside this same call.
-    setStatus(recovered ? "Recovered unsaved changes from the autosave, save to keep them"
-                        : "Loaded " + path);
+    setStatus(recovered ? "Recovered unsaved changes from the autosave" : "Loaded " + path);
 }
 
 void UndekApp::setProfilePath(const std::string& path) {

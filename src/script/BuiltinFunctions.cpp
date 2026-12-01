@@ -6,7 +6,7 @@
 namespace undek::script {
 
 bool readFile(const std::string& path, std::string& out) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(path);
     if (!file) return false;
     std::stringstream buffer;
     buffer << file.rdbuf();

@@ -1350,6 +1350,21 @@ int main() {
             check(undek::script::readFile(empty_path, empty) && empty.empty(),
                   "an empty file reads as an empty string and says so");
             std::remove(empty_path.c_str());
+#ifdef _WIN32
+            // Text mode, not binary: a CRLF file still reads back with LF line
+            // endings, which is what every other reader of a script expects.
+            {
+                const std::string crlf_path = "test_crlf.undek";
+                {
+                    std::ofstream out(crlf_path, std::ios::binary);
+                    out << "Log(\"a\")\r\nLog(\"b\")\r\n";
+                }
+                const std::string crlf = undek::script::readFile(crlf_path);
+                check(crlf == "Log(\"a\")\nLog(\"b\")\n",
+                      "readFile still reads in text mode (got '" + crlf + "')");
+                std::remove(crlf_path.c_str());
+            }
+#endif
         }
 
         // Writing over an existing config replaces it instead of appending

@@ -75,8 +75,8 @@ Click(spot)
   takes the same `tolerance`, `region`, `scale` and `ignore` as `ImageExists`,
   plus `index=<n>`, which returns the nth copy of the picture in reading order
   (counted once per copy, so neither a pixel along it nor a row of it counts
-  again) so a list of identical rows can be walked. Asking for a copy that isn't there stops the run and says how many
-  were found.
+  again) so a list of identical rows can be walked. Asking for a copy that isn't
+  there stops the run and says how many were found.
 - `var name = FindColor(0xRRGGBB, tolerance=<0-255>, region=Rect(...))` creates
   a point from the first pixel of that colour on screen, in reading order.
 - `var name = FindColorSpiral(0xRRGGBB, from=Point(x, y), tolerance=<0-255>,

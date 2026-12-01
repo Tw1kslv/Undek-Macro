@@ -12,8 +12,8 @@ call finished.
   be counted once per row of itself, and a request for the second copy could
   come back with the same object twice. A copy is a rectangle now: when one is
   accepted, every origin inside it is skipped, and copies that merely touch are
-  still separate. A count also got cheaper, since a copy is stepped over once
-  instead of being examined again a row at a time.
+  still separate. A picture with repeating rows also stops being examined again
+  at every row of itself, so counting one costs less than it did.
 - **An autosave comes back only when it is newer.** The editor restored any
   `.autosave` that differed from the file, so a copy left behind by an older
   session could replace text that had been saved since. It compares the two
@@ -23,11 +23,13 @@ call finished.
   counts, too: `readFile` answered an empty string for a file it could not open,
   so a locked or unreadable autosave came back as an edit that cleared the
   script. It reports whether the read happened now, and the recovery uses only
-  the answer that did. The write goes through a temp file
-  and a replace, so a crash mid write can no longer leave a cut off autosave that
-  reads as an empty script. The "Recovered unsaved changes" notice also shows
-  now: the "Loaded <path>" line that follows it used to overwrite it in the same
-  call.
+  the answer that did. The read itself is unchanged: it is still text mode, so a
+  script written with CRLF line endings still reads back with LF, which is what
+  the parser, the CLI and the editor already saw. The autosave write goes through
+  a temp file and a replace, so a crash mid write can no longer leave a cut off
+  autosave that reads as an empty script. The "Recovered unsaved changes" notice
+  also shows now: the "Loaded <path>" line that follows it used to overwrite it
+  in the same call.
 - **A huge picture is refused before it is decoded.** `decodeImage` checked the
   size only after `stbi_load_from_memory`, which allocates and decompresses the
   whole image first, so the 64 million pixel limit arrived too late to save the
