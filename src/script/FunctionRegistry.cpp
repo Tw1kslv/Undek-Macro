@@ -70,7 +70,11 @@ FunctionRegistry& FunctionRegistry::global() {
 
 bool FunctionRegistry::checkSignature(const FunctionInfo& info,
                                       const std::vector<ScriptValue>& args, std::string& error) {
-    if (info.arguments.empty()) return true;
+    if (info.arguments.empty()) {
+        if (!info.exact_arguments || args.empty()) return true;
+        error = info.name + " takes no arguments, got " + std::to_string(args.size());
+        return false;
+    }
 
     size_t required = 0;
     for (const auto& arg : info.arguments) {
@@ -167,12 +171,15 @@ bool FunctionRegistry::remove(const std::string& name, std::string& error) {
     return false;
 }
 
-const ScriptFunction* FunctionRegistry::find(const std::string& name) const {
+bool FunctionRegistry::findPlain(const std::string& name, ScriptFunction& out) const {
     std::lock_guard<std::mutex> lock(mtx_);
     for (const auto& entry : functions_) {
-        if (entry.info.name == name) return &entry.plain;
+        if (entry.info.name == name) {
+            out = entry.plain;
+            return true;
+        }
     }
-    return nullptr;
+    return false;
 }
 
 bool FunctionRegistry::findContext(const std::string& name, ContextScriptFunction& out) const {
@@ -208,14 +215,6 @@ bool FunctionRegistry::findInfo(const std::string& name, FunctionInfo& out) cons
         }
     }
     return false;
-}
-
-const FunctionInfo* FunctionRegistry::info(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(mtx_);
-    for (const auto& entry : functions_) {
-        if (entry.info.name == name) return &entry.info;
-    }
-    return nullptr;
 }
 
 std::vector<FunctionInfo> FunctionRegistry::all() const {

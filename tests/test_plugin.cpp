@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     const undek::script::PluginLoadResult result = undek::script::loadPlugins(folder, registry);
 
     check(result.loaded.size() == 1, "one plugin loads");
-    check(result.functions == 2, "the plugin registered both of its functions");
+    check(result.functions == 3, "the plugin registered its three functions");
     check(result.problems.empty(), "a working plugin has nothing to report");
     check(result.notes.size() == 1, "what the plugin logged came through");
 
@@ -67,6 +67,28 @@ int main(int argc, char** argv) {
           "the text function runs");
     check(out.kind == undek::script::ScriptValue::Kind::Text && out.text == "hello there",
           "the text result is copied out before the plugin's buffer goes away");
+
+    // A plugin that declared no arguments declared a shape, not a silence.
+    undek::script::FunctionInfo ping_info;
+    check(registry.findInfo("Ping", ping_info), "a function with no arguments is registered");
+    check(ping_info.arguments.empty(), "and it declared none");
+    check(undek::script::FunctionRegistry::checkSignature(ping_info, {}, error),
+          "a zero argument declaration takes zero arguments");
+    std::string arity_error;
+    check(!undek::script::FunctionRegistry::checkSignature(
+              ping_info, {undek::script::ScriptValue::num(1)}, arity_error),
+          "and refuses the argument it was handed");
+
+    undek::script::FunctionInfo bad;
+    check(!registry.findInfo("BadNull", bad),
+          "a null argument array with a positive count is refused");
+
+    // A C++ registration that said nothing stays unconstrained.
+    undek::script::FunctionInfo anything;
+    anything.name = "Anything";
+    check(undek::script::FunctionRegistry::checkSignature(
+              anything, {undek::script::ScriptValue::num(1)}, error),
+          "a registration that declared nothing still takes any arguments");
 
     // Loading the same folder twice must not duplicate anything.
     const undek::script::PluginLoadResult again = undek::script::loadPlugins(folder, registry);

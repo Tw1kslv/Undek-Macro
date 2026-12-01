@@ -17,6 +17,7 @@
 #include "script/Lexer.h"
 #include "script/Parser.h"
 #include "script/Vm.h"
+#include "util/AtomicFile.h"
 #include "vision/Image.h"
 #include "vision/ScreenGrab.h"
 
@@ -628,11 +629,26 @@ void UndekApp::loadScript(const std::string& path) {
     saved_source_ = script_source_;
     const std::string autosave = AppPaths::resolve(path) + ".autosave";
     std::error_code ec;
+    bool recovered = false;
+    // Only an autosave written after the file was last saved can be newer than
+    // it. A copy left behind by an older session would otherwise put back text
+    // the user already replaced. An empty autosave is a real edit (a script
+    // cleared out), so it counts like any other.
     if (std::filesystem::exists(autosave, ec)) {
-        const std::string kept = script::readFile(autosave);
-        if (!kept.empty() && kept != script_source_) {
-            script_source_ = kept;
-            setStatus("Recovered unsaved changes from the autosave");
+        const auto kept_at = std::filesystem::last_write_time(autosave, ec);
+        const bool have_kept_at = !ec;
+        ec.clear();
+        const auto saved_at = std::filesystem::last_write_time(AppPaths::resolve(path), ec);
+        const bool have_saved_at = !ec;
+        if (have_kept_at && have_saved_at && kept_at > saved_at) {
+            std::string kept;
+            // A failed read is not an empty one. Reading the autosave into a
+            // string used to answer "" for both, so a locked or unreadable file
+            // came back as an edit that cleared the script.
+            if (script::readFile(autosave, kept) && kept != script_source_) {
+                script_source_ = kept;
+                recovered = true;
+            }
         }
     }
     resetHistory();
@@ -640,7 +656,10 @@ void UndekApp::loadScript(const std::string& path) {
     error_line_ = -1;
     debug_line_ = -1;
     breakpoints_.clear();
-    setStatus("Loaded " + path);
+    // The recovery notice outranks the plain "Loaded" line, which used to
+    // replace it inside this same call.
+    setStatus(recovered ? "Recovered unsaved changes from the autosave, save to keep them"
+                        : "Loaded " + path);
 }
 
 void UndekApp::setProfilePath(const std::string& path) {
@@ -779,7 +798,8 @@ namespace {
 // Byte-wise lowercase, which is all a search box needs and cheap on a script.
 std::string foldAscii(const std::string& text) {
     std::string out = text;
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : out)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return out;
 }
 } // namespace
@@ -874,10 +894,10 @@ void UndekApp::autosaveTick() {
     const auto now = std::chrono::steady_clock::now();
     if (now - autosave_at_ < std::chrono::seconds(5)) return;
     autosave_at_ = now;
-    std::ofstream out(AppPaths::resolve(script_path_) + ".autosave",
-                      std::ios::binary | std::ios::trunc);
-    if (!out) return;
-    out << script_source_;
+    // Through a temp file and a replace, so a crash or a full disk in the middle
+    // of a write leaves the previous autosave in one piece instead of a cut off
+    // file that would come back as an empty script.
+    writeFileAtomically(AppPaths::resolve(script_path_) + ".autosave", script_source_);
 }
 
 void UndekApp::runBatch(std::vector<std::string> path_list) {
@@ -889,8 +909,7 @@ void UndekApp::runBatch(std::vector<std::string> path_list) {
     // A run started by a hotkey or the CLI holds the slot without this editor
     // having a worker for it.
     if (runs::active()) {
-        setStatus("A macro is already running (" + runs::owner() +
-                  ") - the batch was not started");
+        setStatus("A macro is already running (" + runs::owner() + ") - the batch was not started");
         return;
     }
     running_ = true;
@@ -919,12 +938,9 @@ void UndekApp::runBatch(std::vector<std::string> path_list) {
                 continue;
             }
             std::string err;
-            const int code =
-                ScriptRunner::runSource(source, prof, false, &err,
-                                        [this](const std::string& m) {
-                                            appendLog("  " + m, false);
-                                        },
-                                        nullptr, dir);
+            const int code = ScriptRunner::runSource(
+                source, prof, false, &err,
+                [this](const std::string& m) { appendLog("  " + m, false); }, nullptr, dir);
             ++done;
             if (code != 0) {
                 ++failed;
@@ -958,8 +974,7 @@ void UndekApp::renderBatchWindow() {
         batch_pick_.assign(library_.entries().size(), 0);
     for (size_t i = 0; i < library_.entries().size(); ++i) {
         bool on = batch_pick_[i] != 0;
-        if (ImGui::Checkbox(library_.entries()[i].name.c_str(), &on))
-            batch_pick_[i] = on ? 1 : 0;
+        if (ImGui::Checkbox(library_.entries()[i].name.c_str(), &on)) batch_pick_[i] = on ? 1 : 0;
     }
     if (ImGui::Button("Run these") && !running_.load()) {
         std::vector<std::string> picked;
@@ -1968,9 +1983,11 @@ void UndekApp::renderMacroList(float width, float height) {
     }
     if (ImGui::BeginPopupModal("Confirm Delete", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (del_confirm_name_.empty())
-            ImGui::TextWrapped("Are you sure you wanna delete this macro? This cannot be undone.");
+            ImGui::TextWrapped("Are you sure you wanna delete this macro? The most recent "
+                               "delete can be put back from File > Undo delete.");
         else
-            ImGui::TextWrapped("Are you sure you wanna delete \"%s\"? This cannot be undone.",
+            ImGui::TextWrapped("Are you sure you wanna delete \"%s\"? The most recent delete "
+                               "can be put back from File > Undo delete.",
                                del_confirm_name_.c_str());
         ImGui::Spacing();
         const float row_w = del_btn_w * 2.0f + ImGui::GetStyle().ItemSpacing.x;
@@ -2169,9 +2186,8 @@ void UndekApp::renderEditor(float width, float height) {
     if (show_find_) {
         ImGui::PushID("##find_row");
         ImGui::SetNextItemWidth(170);
-        const bool enter =
-            ImGui::InputText("##find", find_buf_, sizeof(find_buf_),
-                             ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool enter = ImGui::InputText("##find", find_buf_, sizeof(find_buf_),
+                                            ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
         if (ImGui::Button("Next") || enter) findNext(false);
         ImGui::SameLine();
@@ -2473,8 +2489,8 @@ void UndekApp::renderEditor(float width, float height) {
                 const double ms = (std::max)(0.001, preview_steps_[i].delay_ms);
                 const float hgt = static_cast<float>((d / ms) / fastest) * 16.0f;
                 const float x = origin.x + bar_w * static_cast<float>(i);
-                draw->AddLine(ImVec2(x, base), ImVec2(x, base - hgt),
-                              IM_COL32(120, 210, 255, 150), 1.0f);
+                draw->AddLine(ImVec2(x, base), ImVec2(x, base - hgt), IM_COL32(120, 210, 255, 150),
+                              1.0f);
             }
         }
 

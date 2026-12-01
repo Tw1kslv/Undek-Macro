@@ -69,12 +69,13 @@ Click(spot)
   creates a number variable holding how many copies of the picture are on
   screen. It takes the same arguments as `ImageExists` and no `index`. Finding
   none is the answer `0` rather than a stopped run, which is what a script
-  watching a list needs.
+  watching a list needs. A copy is the whole rectangle it was found at, so a
+  region whose rows repeat counts once rather than once per row.
 - `var name = FindImage(...)` creates a point from a picture on screen. It
   takes the same `tolerance`, `region`, `scale` and `ignore` as `ImageExists`,
   plus `index=<n>`, which returns the nth copy of the picture in reading order
-  (counted once per copy, not once per pixel) so a list of identical rows can be
-  walked. Asking for a copy that isn't there stops the run and says how many
+  (counted once per copy, so neither a pixel along it nor a row of it counts
+  again) so a list of identical rows can be walked. Asking for a copy that isn't there stops the run and says how many
   were found.
 - `var name = FindColor(0xRRGGBB, tolerance=<0-255>, region=Rect(...))` creates
   a point from the first pixel of that colour on screen, in reading order.

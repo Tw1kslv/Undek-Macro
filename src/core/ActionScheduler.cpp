@@ -20,9 +20,7 @@
 
 namespace undek {
 
-namespace {
-
-} // namespace
+namespace {} // namespace
 
 InputResult releaseWithRetry(IInputBackend& backend, bool mouse, const std::string& name) {
     const InputResult first = mouse ? backend.mouseUp(name) : backend.keyUp(name);

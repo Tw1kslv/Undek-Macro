@@ -73,6 +73,8 @@ typedef struct UndekPluginHost {
     // Registers `fn` as the script function `name`. Returns 1 on success, and
     // fills `error` with the reason otherwise (a bad name, a name that is
     // already taken, optional arguments that come before required ones).
+    // `arg_count` of 0 means the function takes no arguments at all, and a
+    // positive count needs a non null `args` array.
     int (*add_function)(void* host, const char* name, const char* description,
                         const UndekPluginArg* args, int arg_count, const char* returns,
                         UndekPluginFunction fn, void* user, char* error, int error_capacity);

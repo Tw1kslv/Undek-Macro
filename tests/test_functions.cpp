@@ -158,6 +158,14 @@ int main() {
                 anything, {ScriptValue::num(1), ScriptValue::str("x"), ScriptValue::num(2)}, error),
             "a function that declared nothing takes any arguments");
 
+        FunctionInfo exact = describe("Exact");
+        exact.exact_arguments = true;
+        check(FunctionRegistry::checkSignature(exact, {}, error),
+              "a declaration that means exactly nothing takes zero arguments");
+        check(!FunctionRegistry::checkSignature(exact, {ScriptValue::num(1)}, error) &&
+                  reads(error, "takes no arguments, got 1"),
+              "and refuses the one it was handed");
+
         FunctionInfo one = describe("One");
         one.arguments.push_back({"only", "number", "", false});
         check(!FunctionRegistry::checkSignature(one, {ScriptValue::num(1), ScriptValue::num(2)},
@@ -183,14 +191,15 @@ int main() {
                   error),
               "the plain fixture registers");
 
-        const ScriptFunction* plain = registry.find("Count");
-        check(plain && *plain, "the plain shape is found");
+        ScriptFunction plain;
+        check(registry.findPlain("Count", plain) && plain, "the plain shape is found");
         ScriptValue result;
         std::string why;
-        check((*plain)({}, result, why) && result.kind == ScriptValue::Kind::Number &&
+        check(plain({}, result, why) && result.kind == ScriptValue::Kind::Number &&
                   result.number == 7,
               "the plain shape calls the function it was built from");
-        check(registry.find("count") == nullptr, "lookups are case sensitive");
+        ScriptFunction no_such;
+        check(!registry.findPlain("count", no_such), "lookups are case sensitive");
 
         FunctionInfo info;
         ContextScriptFunction fn;
@@ -201,8 +210,6 @@ int main() {
         FunctionInfo copy;
         check(registry.findInfo("Count", copy) && copy.name == "Count", "findInfo finds it");
         check(!registry.findInfo("Missing", copy), "findInfo says no for an unknown name");
-        check(registry.info("Count") != nullptr, "info() finds it");
-        check(registry.info("Missing") == nullptr, "info() is null for an unknown name");
 
         check(registry.add("beta", doesNothing, error) && registry.add("Alpha", doesNothing, error),
               "the sorting fixtures register");
@@ -216,7 +223,8 @@ int main() {
         check(registry.remove("Count", error), "removing a registered function works");
         check(!registry.remove("Count", error) && reads(error, "no script function named 'Count'"),
               "removing it a second time says so");
-        check(registry.find("Count") == nullptr && registry.size() == 2,
+        ScriptFunction gone;
+        check(!registry.findPlain("Count", gone) && registry.size() == 2,
               "a removed function is gone");
         check(registry.add("Count", doesNothing, error), "the name can be used again afterwards");
     }

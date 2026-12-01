@@ -29,6 +29,17 @@ int greet(const UndekPluginValue* args, int count, UndekPluginValue* result, cha
     return 1;
 }
 
+int ping(const UndekPluginValue*, int count, UndekPluginValue* result, char* error, int capacity,
+         void*) {
+    if (count != 0) {
+        std::snprintf(error, static_cast<size_t>(capacity), "Ping takes nothing");
+        return 0;
+    }
+    result->kind = 0;
+    result->number = 1.0;
+    return 1;
+}
+
 } // namespace
 
 extern "C" UNDEK_PLUGIN_EXPORT int undek_plugin_register(UndekPluginHost* host) {
@@ -47,6 +58,20 @@ extern "C" UNDEK_PLUGIN_EXPORT int undek_plugin_register(UndekPluginHost* host) 
         return 0;
     }
 
-    host->log(host->host, "registered Twice and Greet");
+    // No arguments is a shape too, so a call that hands this one an argument is
+    // refused before the function runs.
+    if (!host->add_function(host->host, "Ping", "Takes nothing", nullptr, 0, "number", &ping,
+                            nullptr, error, static_cast<int>(sizeof(error)))) {
+        return 0;
+    }
+
+    // A null array with a positive count has to be refused rather than read. If
+    // a host ever accepts it, this plugin refuses to load so the test says so.
+    if (host->add_function(host->host, "BadNull", "never registers", nullptr, 1, "", &ping, nullptr,
+                           error, static_cast<int>(sizeof(error)))) {
+        return 0;
+    }
+
+    host->log(host->host, "registered Twice, Greet and Ping");
     return 1;
 }

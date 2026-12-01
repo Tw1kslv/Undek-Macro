@@ -46,6 +46,11 @@ struct FunctionInfo {
     std::string name;
     std::string description;
     std::vector<ArgumentInfo> arguments;
+    // An empty argument list means "takes anything" unless this is set. A
+    // plugin's declaration is the whole contract, so the loader sets it and a
+    // plugin that declared no arguments takes exactly none. Older C++
+    // registrations leave it false, which is what keeps them unconstrained.
+    bool exact_arguments = false;
     std::string returns; // "number", "text" or empty for none
     std::string version;
 };
@@ -109,8 +114,8 @@ public:
     bool remove(const std::string& name, std::string& error);
 
     // The plain shape, for existence checks and callers that don't need a
-    // context. The VM uses findCall().
-    const ScriptFunction* find(const std::string& name) const;
+    // context, copied out under the lock. The VM uses findCall().
+    bool findPlain(const std::string& name, ScriptFunction& out) const;
     bool findContext(const std::string& name, ContextScriptFunction& out) const;
     // The function and what it declared, copied under one lock. The VM uses this
     // so a registration changing underneath can't hand it mismatched halves.
@@ -118,9 +123,6 @@ public:
     // Copies what the function declared, so the caller can keep it while other
     // threads register and remove things.
     bool findInfo(const std::string& name, FunctionInfo& out) const;
-    // Null when the name is unknown. The pointer is only good until the next
-    // add()/remove(), so prefer findInfo() outside a single-threaded setup.
-    const FunctionInfo* info(const std::string& name) const;
     std::vector<FunctionInfo> all() const;
 
     std::vector<std::string> names() const;

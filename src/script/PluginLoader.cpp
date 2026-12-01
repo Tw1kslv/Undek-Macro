@@ -64,11 +64,21 @@ int addFunction(void* host, const char* name, const char* description, const Und
         copyError(error, error_capacity, "a function can declare 0 to 32 arguments");
         return 0;
     }
+    // A count without an array would be read straight through this loop, so it
+    // is a refusal here rather than a crash during registration.
+    if (arg_count > 0 && !args) {
+        copyError(error, error_capacity, "a function that declares arguments needs the array");
+        return 0;
+    }
 
     FunctionInfo info;
     info.name = name ? name : "";
     info.description = description ? description : "";
     info.returns = returns ? returns : "";
+    // A plugin's declaration is the whole contract, so no arguments means
+    // exactly none rather than the unconstrained shape an old C++ registration
+    // got from saying nothing.
+    info.exact_arguments = true;
     // Where the function came from, which is what the registry shows in a
     // listing and what a status line would name.
     info.version = state->name;

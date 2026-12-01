@@ -392,6 +392,50 @@ int main() {
                                        std::to_string(report.matches) + ")");
     }
 
+    // A copy is a rectangle, so a region whose rows repeat is one copy and two
+    // copies that only touch stay two.
+    {
+        const auto fillRect = [](undek::ImageFrame& frame, int x, int y, int w, int h,
+                                 uint32_t color) {
+            for (int ry = 0; ry < h; ++ry) {
+                for (int rx = 0; rx < w; ++rx) {
+                    frame.pixels[static_cast<size_t>(y + ry) * static_cast<size_t>(frame.width) +
+                                 static_cast<size_t>(x + rx)] = color;
+                }
+            }
+        };
+        const auto countCopies = [](const undek::ImageFrame& screen,
+                                    const undek::ImageFrame& patch) {
+            undek::SearchReport report;
+            undek::findImage(screen, patch, 0, nullptr, false, {}, 1, {}, &report, true);
+            return report.matches;
+        };
+
+        // One row more than a copy: the region matches at two overlapping
+        // origins, and that is one copy.
+        undek::ImageFrame repeated = makeFrame(24, 24, 0x203040);
+        undek::ImageFrame patch = makeFrame(2, 2, 0xEEEEEE);
+        fillRect(repeated, 5, 5, 2, 3, 0xEEEEEE);
+        check(countCopies(repeated, patch) == 1, "a region with repeated rows counts once (got " +
+                                                     std::to_string(countCopies(repeated, patch)) +
+                                                     ")");
+        check(!undek::findImage(repeated, patch, 0, nullptr, true, {}, 2).has_value(),
+              "the overlapping origin one row lower is not a second copy");
+
+        undek::ImageFrame touching = makeFrame(24, 24, 0x203040);
+        fillRect(touching, 4, 4, 4, 4, 0xEEEEEE);
+        check(countCopies(touching, patch) == 4, "four copies that touch are four (got " +
+                                                     std::to_string(countCopies(touching, patch)) +
+                                                     ")");
+
+        undek::ImageFrame solid = makeFrame(20, 20, 0x203040);
+        undek::ImageFrame block = makeFrame(3, 3, 0xEEEEEE);
+        fillRect(solid, 2, 2, 9, 9, 0xEEEEEE);
+        check(countCopies(solid, block) == 9,
+              "a solid block tiles once per copy rather than once per row (got " +
+                  std::to_string(countCopies(solid, block)) + ")");
+    }
+
     // A miss says where it got closest and the tolerance that spot would need
     {
         undek::ImageFrame screen = makeFrame(60, 40, 0x203040);
@@ -726,6 +770,30 @@ int main() {
         check(!undek::decodeImage(std::vector<uint8_t>(png.begin(), png.begin() + 20), junk,
                                   truncated_error),
               "a cut off PNG is refused");
+        // The size limit holds from the header, before the decoder asks for a
+        // buffer big enough to hold the picture.
+        {
+            std::vector<uint8_t> huge{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+            std::vector<uint8_t> ihdr;
+            // Under stb's own ceiling, over the app's 64 million pixels.
+            be32(ihdr, 20000u);
+            be32(ihdr, 15000u);
+            ihdr.push_back(8);
+            ihdr.push_back(2);
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            ihdr.push_back(0);
+            chunk(huge, "IHDR", ihdr);
+            // stb returns from a header scan at the first IDAT, so one has to be
+            // there for the size it declared to be the thing that is refused.
+            chunk(huge, "IDAT", {0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01});
+            std::string huge_error;
+            check(!undek::decodeImage(huge, junk, huge_error),
+                  "a PNG whose header declares too many pixels is refused");
+            check(huge_error.find("out of range") != std::string::npos,
+                  "the refusal names the size limit: " + huge_error);
+        }
+
         std::string nonsense_error;
         check(!undek::decodeImage(std::vector<uint8_t>{1, 2, 3, 4, 5, 6}, junk, nonsense_error),
               "bytes that aren't a picture are refused");

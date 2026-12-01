@@ -1336,6 +1336,22 @@ int main() {
               "but it does not validate, so the editor won't apply or save it");
         std::remove(path.c_str());
 
+        // A failed read and an empty file are different answers, because the
+        // editor's autosave recovery reads empty as "the script was cleared".
+        {
+            std::string text = "unchanged";
+            check(!undek::script::readFile("test_no_such_file.undek", text) && text == "unchanged",
+                  "a file that can't be opened is a failed read, not an empty one");
+            const std::string empty_path = "test_empty.undek";
+            {
+                std::ofstream out(empty_path, std::ios::binary);
+            }
+            std::string empty = "unchanged";
+            check(undek::script::readFile(empty_path, empty) && empty.empty(),
+                  "an empty file reads as an empty string and says so");
+            std::remove(empty_path.c_str());
+        }
+
         // Writing over an existing config replaces it instead of appending
         undek::writeFileAtomically(path, "first");
         check(undek::writeFileAtomically(path, "second"), "an overwrite succeeds");
@@ -2314,13 +2330,13 @@ int main() {
                       reg_error),
                   "a function with metadata registers: " + reg_error);
 
-            const auto* stored = registry.info("TestContext");
-            check(stored && stored->description == "reports what it can see",
-                  "the description is kept");
-            check(stored && stored->arguments.size() == 2 && stored->arguments[1].name == "label" &&
-                      stored->arguments[1].optional,
+            undek::script::FunctionInfo stored;
+            check(registry.findInfo("TestContext", stored), "the context fixture is found by name");
+            check(stored.description == "reports what it can see", "the description is kept");
+            check(stored.arguments.size() == 2 && stored.arguments[1].name == "label" &&
+                      stored.arguments[1].optional,
                   "argument metadata is kept");
-            check(stored && stored->version == "1", "the version is kept");
+            check(stored.version == "1", "the version is kept");
 
             const auto list = registry.all();
             bool listed = false;

@@ -162,6 +162,20 @@ bool decodeImage(const std::vector<uint8_t>& bytes, ImageFrame& out, std::string
     int w = 0;
     int h = 0;
     int channels = 0;
+    // stbi_info reads the header and nothing else, so a picture that declares a
+    // size this app won't take is refused before the decoder allocates a pixel
+    // buffer for it. The same checks run again after the load, since the header
+    // and the pixel data are two different claims.
+    if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &channels)) {
+        const char* why = stbi_failure_reason();
+        error = why && *why ? std::string("can't decode: ") + why : "can't decode the picture";
+        return false;
+    }
+    if (w <= 0 || h <= 0 || w > 32768 || h > 32768 || static_cast<long long>(w) * h > kMaxPixels) {
+        error = "picture dimensions are out of range";
+        return false;
+    }
+
     stbi_uc* data =
         stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &channels, 4);
     if (!data) {
@@ -783,9 +797,24 @@ std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame
         close_probe = probe_error;
     };
 
+    // A copy is a rectangle, not a corner. A template whose rows repeat matches
+    // again one row lower over the region it already covered, and counting those
+    // reported one object once per row. `claimed_until[x]` is the row a copy
+    // starting at x already covers, so a candidate under it is the same copy. A
+    // search that only wants one match counts nothing, so it skips the array.
+    const bool counts_copies = count_only || index > 1;
+    std::vector<int> claimed_until(counts_copies ? static_cast<size_t>(max_x) + 1 : 0, first_y);
+    const auto claimCopy = [&](int x, int y) {
+        const int until = y + target.height;
+        const int last = (std::min)(x + target.width - 1, last_x);
+        for (int cx = x; cx <= last; ++cx)
+            claimed_until[static_cast<size_t>(cx)] = until;
+    };
+
     for (int oy = first_y; oy <= last_y; ++oy) {
         if (checkpoint) checkpoint();
         for (int ox = first_x; ox <= last_x; ++ox) {
+            if (counts_copies && oy < claimed_until[static_cast<size_t>(ox)]) continue;
             // Cheap rejects first; most positions die here rather than paying
             // for a row of the template.
             int probe_error = 0;
@@ -838,7 +867,9 @@ std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame
 
             if (count_only) {
                 ++seen;
-                // One copy counts once, not once per pixel along it.
+                // One copy counts once, not once per pixel along it and not once
+                // per row of it either.
+                claimCopy(ox, oy);
                 ox += target.width - 1;
                 continue;
             }
@@ -848,7 +879,8 @@ std::optional<ImageMatch> findImage(const ImageFrame& haystack, const ImageFrame
                 if (seen < index) {
                     // Copies are counted by where they start, so the rest of this
                     // one is stepped over instead of the same picture counting
-                    // again at every pixel along it.
+                    // again at every pixel along it or one row under it.
+                    claimCopy(ox, oy);
                     ox += target.width - 1;
                     continue;
                 }

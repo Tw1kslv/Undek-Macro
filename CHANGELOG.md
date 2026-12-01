@@ -4,6 +4,55 @@ Version numbers follow the usual `major.minor.patch` reading: patch releases fix
 things, minor releases add things, and 1.0 is the first release I'm willing to
 call finished.
 
+## 1.33.1
+
+- **A repeated picture counts once.** `CountImage` and `FindImage(index=)` stepped
+  over a copy to the right but not downwards, so a template whose rows repeat
+  matched again one row lower over the region it already covered. One icon could
+  be counted once per row of itself, and a request for the second copy could
+  come back with the same object twice. A copy is a rectangle now: when one is
+  accepted, every origin inside it is skipped, and copies that merely touch are
+  still separate. A count also got cheaper, since a copy is stepped over once
+  instead of being examined again a row at a time.
+- **An autosave comes back only when it is newer.** The editor restored any
+  `.autosave` that differed from the file, so a copy left behind by an older
+  session could replace text that had been saved since. It compares the two
+  timestamps now and leaves an older autosave alone. An empty autosave used to
+  be ignored, which made a script cleared to nothing the one edit that could not
+  come back, and it counts like any other now. Only a read that actually happened
+  counts, too: `readFile` answered an empty string for a file it could not open,
+  so a locked or unreadable autosave came back as an edit that cleared the
+  script. It reports whether the read happened now, and the recovery uses only
+  the answer that did. The write goes through a temp file
+  and a replace, so a crash mid write can no longer leave a cut off autosave that
+  reads as an empty script. The "Recovered unsaved changes" notice also shows
+  now: the "Loaded <path>" line that follows it used to overwrite it in the same
+  call.
+- **A huge picture is refused before it is decoded.** `decodeImage` checked the
+  size only after `stbi_load_from_memory`, which allocates and decompresses the
+  whole image first, so the 64 million pixel limit arrived too late to save the
+  memory it exists for. The dimensions are read from the header with
+  `stbi_info_from_memory` first, the size is checked there, and the check after
+  the load stays as a second line. A PNG or JPEG whose header declares more than
+  the app takes is refused without a decoded buffer existing at all.
+- **The registry copies what it hands out.** `FunctionRegistry::find()` and
+  `info()` returned pointers into the registry's own vector and released the
+  mutex on the way out, so a later `add()` could reallocate the storage and a
+  `remove()` could erase the entry a caller still held. Both are gone: `findPlain()`
+  copies the function out under the lock, the way `findInfo()` already copied the
+  declaration, and nothing public hands out a pointer into the registry now.
+- **A plugin's declaration is checked as written.** `add_function` accepted a
+  positive argument count with a null array and read straight through it, which
+  was a crash during registration rather than an error a plugin could see. That
+  is refused now. A plugin that declares zero arguments also means exactly zero:
+  the declaration used to read as the unconstrained shape an old C++ registration
+  gets by saying nothing, so the guide's promise that the declared shape is
+  checked did not hold for it. C++ registrations that say nothing are unchanged.
+- **The delete prompt matches what delete does.** It still said the macro could
+  not be undone, which stopped being true when File > Undo delete arrived. It now
+  says the most recent delete can be put back there, which is the limit of the
+  single copy the list keeps.
+
 ## 1.33.0
 
 - **Injected events carry the extra info a device leaves.** `SendInput` writes

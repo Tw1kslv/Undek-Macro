@@ -355,11 +355,10 @@ bool Vm::evalCondition(const Condition& cond, bool quiet) {
     } else if (cond.type == Condition::Type::Image) {
         std::string error;
         SearchReport report;
-        const auto found =
-            findOnScreen(cond.image_path, cond.tolerance,
-                         imageOptions(cond.image_scale, cond.image_scale_span, cond.image_ignore_set,
-                                      cond.image_ignore),
-                         cond.region, error, true, 1, &report);
+        const auto found = findOnScreen(cond.image_path, cond.tolerance,
+                                        imageOptions(cond.image_scale, cond.image_scale_span,
+                                                     cond.image_ignore_set, cond.image_ignore),
+                                        cond.region, error, true, 1, &report);
         result = found.has_value();
         if (found) {
             oss << "[cond] ImageExists(\"" << cond.image_path << "\") found at (" << found->x
@@ -512,10 +511,10 @@ void Vm::execute(const Stmt& stmt) {
             } else if (v.is_count) {
                 std::string error;
                 int count = 0;
-                if (!countOnScreen(v.image_path, v.image_tolerance,
-                                   imageOptions(v.image_scale, 0, v.image_ignore_set,
-                                                v.image_ignore),
-                                   v.image_region, error, count)) {
+                if (!countOnScreen(
+                        v.image_path, v.image_tolerance,
+                        imageOptions(v.image_scale, 0, v.image_ignore_set, v.image_ignore),
+                        v.image_region, error, count)) {
                     throw std::runtime_error("CountImage: " + error + " (" + v.image_path + ")");
                 }
                 num_vars_[v.name] = static_cast<double>(count);
